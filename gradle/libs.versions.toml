@@ -1,0 +1,5 @@
+[plugins]
+application = { id = "com.android.application", version = "9.5.3" }
+[libraries]
+junit = "junit:junit:4.13.2"
+runner = "androidx.test:runner:1.6.2"
