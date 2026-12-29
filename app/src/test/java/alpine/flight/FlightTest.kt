@@ -5,8 +5,8 @@ import org.junit.Test
 
 class FlightTest {
  @Test fun neutralFlightIsStableForSixtySeconds(){
-    fun run(frame:Double):Flight { val f=Flight(); repeat((60/frame).toInt()){f.advance(frame)};return f }
-    val a=run(1.0/30);val b=run(1.0/144)
+    fun run(frames:Int,frame:Double):Flight { val f=Flight(); repeat(frames){f.advance(frame)};return f }
+    val a=run(1800,1.0/30);val b=run(8640,1.0/144)
     assertEquals(a.z,b.z,1e-6);assertEquals(a.speed,b.speed,1e-8)
     assertEquals(65.0,a.speed,.01);assertEquals(180,a.y.roundToInt());assertEquals("",a.state)
  }
