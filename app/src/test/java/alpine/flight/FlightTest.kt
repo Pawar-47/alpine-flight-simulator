@@ -21,7 +21,7 @@ class FlightTest {
     repeat(120){f.advance(1.0/60)};assertEquals(z,f.z,0.0)
     f.pause();f.advance(1.0/120);assertTrue(f.z<z)
     f.y=0.0;f.advance(1.0/120);assertEquals("Water impact",f.state)
-    val slope=Flight().apply { x=1400.0; y=Valley.ground(x,z); z=3200.0 }
+    val slope=Flight().apply { x=1400.0; z=3200.0; y=Valley.ground(x,z) }
     slope.advance(1.0/120);assertEquals("Terrain impact",slope.state)
  }
 }
