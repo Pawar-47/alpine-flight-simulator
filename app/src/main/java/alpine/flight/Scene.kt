@@ -25,8 +25,9 @@ class Scene : GLSurfaceView.Renderer {
     private val wake=Array(96){FloatArray(7)}
     private var head=0
     private var emitted=-1f
+    private var wakeCount=0
     fun restart(){
-        flight=Flight();last=0L;yaw=0.0;tilt=0.0;spin=0f;time=0f;emitted=-1f
+        flight=Flight();last=0L;yaw=0.0;tilt=0.0;spin=0f;time=0f;emitted=-1f;head=0;wakeCount=0
         wake.forEach { it.fill(0f) }
     }
     fun togglePause(){flight.pause();last=0L}
@@ -428,12 +429,14 @@ class Scene : GLSurfaceView.Renderer {
             val a=wake[head];head=(head+1)%wake.size;emitted=time
             for(k in 0..2){a[k]=plane[12+k]-5.85f*plane[k];a[k+3]=plane[12+k]+5.85f*plane[k]}
             a[6]=time
+            wakeCount=min(wakeCount+1,wake.size)
         }
         val strength=((f.speed-39)/30).coerceIn(0.0,1.0)*(1-f.y/1700).coerceIn(0.0,1.0)*(.56+abs(f.bank)*.4)
         trail.clear()
-        for(i in 1 until wake.size){
-            val a=wake[(head+i-1)%wake.size];val b=wake[(head+i)%wake.size]
-            if(a[6]<=0 || time-a[6]>2.6f)continue
+        for(s in 0 until wakeCount-1){
+            val a=wake[(head-wakeCount+s+wake.size*2)%wake.size]
+            val b=wake[(head-wakeCount+s+1+wake.size*2)%wake.size]
+            if(a[6]<=0 || b[6]<=0 || time-a[6]>2.6f)continue
             for(k in 0..3 step 3){
                 fun p(v:FloatArray,side:Float){
                     val age=time-v[6];val w=side*(.06f+age*.52f)
