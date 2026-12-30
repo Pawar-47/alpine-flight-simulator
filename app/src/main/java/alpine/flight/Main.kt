@@ -23,9 +23,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 class Main : Activity() {
     lateinit var surface: GLSurfaceView
@@ -451,9 +453,39 @@ class Hud(val host: Main) : View(host) {
             c.drawCircle(tx, knob, 4.1f, stroke)
             pill(tx, h - 51f, 11.5f, 4.6f, "THR ${(100 * s.power).roundToInt()}%", 2.65f)
 
-            // Camera and weather selectors above the reticle.
-            pill(w / 2, 27f, 20f, 4.6f, if (host.scene.cockpit) "CAM COCKPIT" else "CAM CHASE", 2.45f)
-            pill(w / 2, 37.5f, 20f, 4.6f, Weather.names[host.scene.weatherIndex].uppercase(Locale.US), 2.45f)
+            // Compact icon-only camera and weather selectors above the reticle.
+            val camX = w / 2 - 8.5f
+            val wxCx = w / 2 + 8.5f
+            val selY = 28f
+            glass(camX - 6.2f, selY - 6.2f, camX + 6.2f, selY + 6.2f, 6.2f)
+            stroke.color = if (host.scene.cockpit) 0xFF62E6FF.toInt() else 0xE8F4FAFF.toInt()
+            stroke.strokeWidth = .85f
+            box.set(camX - 4.1f, selY - 2.3f, camX + 4.1f, selY + 2.6f)
+            c.drawRoundRect(box, 1.3f, 1.3f, stroke)
+            c.drawCircle(camX, selY + .1f, 1.65f, stroke)
+            shape.reset()
+            shape.moveTo(camX - 1.8f, selY - 2.3f); shape.lineTo(camX - .9f, selY - 3.5f)
+            shape.lineTo(camX + .9f, selY - 3.5f); shape.lineTo(camX + 1.8f, selY - 2.3f)
+            c.drawPath(shape, stroke)
+            glass(wxCx - 6.2f, selY - 6.2f, wxCx + 6.2f, selY + 6.2f, 6.2f)
+            stroke.color = 0xFFF2C66B.toInt()
+            stroke.strokeWidth = .85f
+            c.drawCircle(wxCx - 1.3f, selY - 1.3f, 2.0f, stroke)
+            for (k in 0 until 8) {
+                val a = k * Math.PI / 4
+                c.drawLine(
+                    wxCx - 1.3f + cos(a).toFloat() * 3.1f, selY - 1.3f + sin(a).toFloat() * 3.1f,
+                    wxCx - 1.3f + cos(a).toFloat() * 4.1f, selY - 1.3f + sin(a).toFloat() * 4.1f, stroke
+                )
+            }
+            fill.color = 0xCCE8F4FA.toInt()
+            shape.reset()
+            shape.moveTo(wxCx - 4.4f, selY + 3.3f)
+            shape.quadTo(wxCx - 4.0f, selY + .5f, wxCx - 1.6f, selY + .8f)
+            shape.quadTo(wxCx - .4f, selY - 1.6f, wxCx + 1.7f, selY + .2f)
+            shape.quadTo(wxCx + 4.1f, selY + .2f, wxCx + 4.4f, selY + 3.3f)
+            shape.close()
+            c.drawPath(shape, fill)
 
             // Mute control below the pause card.
             glass(3f, 21.5f, 17.5f, 30.5f, 4.1f)
@@ -652,11 +684,11 @@ class Hud(val host: Main) : View(host) {
                 host.sound.toggleMute()
                 return true
             }
-            if (abs(x - w / 2) < 21f && abs(y - 27f) < 6.5f) {
+            if (hypot(x - (w / 2 - 8.5f), y - 28f) < 10f) {
                 host.surface.queueEvent { host.scene.toggleCockpit() }
                 return true
             }
-            if (abs(x - w / 2) < 21f && abs(y - 37.5f) < 6.5f) {
+            if (hypot(x - (w / 2 + 8.5f), y - 28f) < 10f) {
                 host.surface.queueEvent { host.scene.cycleWeather() }
                 return true
             }
