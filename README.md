@@ -31,9 +31,10 @@ The aircraft includes modeled fuselage, wings, transparent canopy, cockpit inter
 ## Environment and rendering
 
 - Periodic 12.3 km terrain height field with snow peaks, valley slopes, lake, shoreline, islands and cliffs; shared collision heights. A lakeside alpine village, church, shore boulders and layered instanced conifers with wind sway populate the valley; terrain-following waterfalls cascade into the lake.
-- Cook-Torrance PBR direct lighting, Schlick Fresnel, environment sky reflections, directional 1024² shadow map with PCF, hemisphere ambient/bounce lighting, slope/foliage AO, generated mipmapped detail texture and micro-normal terrain relief.
+- Cook-Torrance PBR direct lighting, Schlick Fresnel, environment sky reflections, directional 1024² shadow map with PCF, hemisphere ambient/bounce lighting, slope/foliage AO, 1024² mipmapped terrain detail map, 512² paint scratch/grime map, micro-normal terrain relief and animated cockpit yoke/propeller blur.
 - Dynamic sky gradient, sun halo/disc, aerial perspective, depth-limited volumetric mist/clouds, weather-driven fog density and cloud cover.
-- Water with layered animated wave normals, Fresnel sky/ridge reflections, wave-crest subsurface tint, moving sun glint, shallow/shore transparency, shoreline foam and storm whitecaps.
+- Water with layered animated wave normals, Fresnel reflections, half-res planar reflection pass of terrain/village/forest/sky, wave-crest subsurface tint, moving sun glint, shallow/shore transparency, shoreline foam and storm whitecaps.
+- Forward scene target with depth texture feeding half-res SSAO, quarter-res bloom extraction and separable blur, and a final composite pass with contrast-adaptive sharpening, AO, bloom, grading, vignette and fine grain. Dynamic speed-aware FOV adds cinematic motion without changing controls.
 - Transparent canopy glass, emissive instruments and navigation lights, transparent HUD-safe logbook overlay, wingtip vapor, speed-dependent environment blur and camera shake.
 - Adaptive 3D render scale, tree density/range and volumetric samples driven by frame pacing and Android thermal status; the native HUD stays sharp.
 
