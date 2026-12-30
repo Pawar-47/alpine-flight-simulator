@@ -1,5 +1,6 @@
 package alpine.flight
 
+import android.annotation.SuppressLint
 import android.annotation.TargetApi
 import android.app.Activity
 import android.graphics.Canvas
@@ -16,6 +17,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.window.OnBackInvokedDispatcher
 import android.widget.FrameLayout
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -48,6 +50,14 @@ class Main : Activity() {
         root.addView(surface, FrameLayout.LayoutParams(-1, -1))
         root.addView(hud, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
+        if (Build.VERSION.SDK_INT >= 33) registerPredictiveBack()
+    }
+
+    @TargetApi(Build.VERSION_CODES.TIRAMISU)
+    private fun registerPredictiveBack() {
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
+            if (!hud.closeLogbook()) finish()
+        }
     }
 
     override fun onPause() {
@@ -72,6 +82,7 @@ class Main : Activity() {
         super.onDestroy()
     }
 
+    @SuppressLint("GestureBackNavigation")
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (hud.closeLogbook()) return
