@@ -1,31 +1,32 @@
 # Alpine Flight
 
-Native Android OpenGL ES 3 flight scene: a red-and-white propeller aircraft exploring a procedurally connected lake valley. This is the first playable route, not the final visual benchmark.
+Native Android OpenGL ES 3 flight scene: a red-and-white propeller aircraft exploring a procedurally generated lake valley. This is the first playable route, not the final visual benchmark.
 
-## Build
+## Build and CI checks
 
 JDK 17 and Android SDK 36. From the project root:
 
 ```sh
-sh gradlew assembleDebug
-sh gradlew testDebugUnitTest lintDebug
+sh gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug
 ```
 
-APK: `app/build/outputs/apk/debug/app-debug.apk`.
+Installable debug APK: `app/build/outputs/apk/debug/app-debug.apk`. The GitHub workflow runs these checks and uploads the APK; it does not start an emulator.
 
 ## Fly
 
 Install the APK on a GLES 3 Android device (API 26+). Landscape controls:
 
-- Left circular stick: bank left/right; up/down the stick pitches down/up.
-- Right vertical slider: throttle.
-- `CLIMB` / `DOWN`: pitch up / down.
-- `PAUSE`: pauses; the pause overlay offers `RESUME` and `RESTART`.
+- Left circular stick: bank left/right; push up/down to climb/descend.
+- Right vertical slider: throttle (bottom 0%, top 100%).
+- `CLIMB` / `DOWN`: hold to pitch up or down.
+- `PAUSE`: pauses; the overlay offers `RESUME` and `RESTART`.
 
-Speed is shown in km/h and altitude in metres above the lake. Water and terrain impacts stop the aircraft; tap `RESTART` to fly again.
+Speed is shown in km/h and altitude in metres above the lake. Water and terrain impacts stop the aircraft; tap `RESTART` to fly again. Leaving the app pauses an airborne flight and resets the touch controls.
 
-## Verify
+## Verification
 
-`sh gradlew testDebugUnitTest` covers 60 seconds of neutral fixed-step flight at two frame rates, throttle, climb, descent, banked turns, pause and both impacts. On a GLES 3 emulator/device, `sh gradlew connectedDebugAndroidTest` flies the UI, checks pause/resume, both impacts and restarts, checks rendered pixel variety and saves screenshots to the app's external files directory.
+- JVM tests: 60 seconds of neutral fixed-step flight at 30 and 144 FPS, throttle, climb, descent, banked turn, pause, water impact and terrain impact.
+- Instrumentation test (`app/src/androidTest`): drives the HUD, checks pause/resume, both impacts and restarts, checks rendered pixel variety and saves screenshots. It is kept for device runs, not executed in CI.
+- Device visual check: install the debug APK and fly the route; confirm the 3D valley, aircraft, controls, indicators and overlays.
 
 The rendering decision, frame budget and acceptance gates are in [AGENTS.md](AGENTS.md); task-specific rules are in [.agents/skills](.agents/skills).
