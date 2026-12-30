@@ -115,11 +115,24 @@ class Hud(val host: Main) : View(host) {
     private var lift = 0
     private var frames = 0
 
-    private val safeL get() = if (Build.VERSION.SDK_INT >= 28) rootWindowInsets?.displayCutout?.safeInsetLeft?.toFloat() ?: 0f else 0f
-    private val safeR get() = if (Build.VERSION.SDK_INT >= 28) rootWindowInsets?.displayCutout?.safeInsetRight?.toFloat() ?: 0f else 0f
-    private val safeT get() = if (Build.VERSION.SDK_INT >= 28) rootWindowInsets?.displayCutout?.safeInsetTop?.toFloat() ?: 0f else 0f
-    private val safeB get() = if (Build.VERSION.SDK_INT >= 28) rootWindowInsets?.displayCutout?.safeInsetBottom?.toFloat() ?: 0f else 0f
+    private var safeL = 0f
+    private var safeR = 0f
+    private var safeT = 0f
+    private var safeB = 0f
     private val u get() = min((height - safeT - safeB) / 100f, (width - safeL - safeR) / 150f)
+
+    @TargetApi(Build.VERSION_CODES.P)
+    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        if (Build.VERSION.SDK_INT >= 28) {
+            insets.displayCutout?.let {
+                safeL = it.safeInsetLeft.toFloat()
+                safeR = it.safeInsetRight.toFloat()
+                safeT = it.safeInsetTop.toFloat()
+                safeB = it.safeInsetBottom.toFloat()
+            }
+        }
+        return super.onApplyWindowInsets(insets)
+    }
 
     fun contentWidth(): Float = (width - safeL - safeR) / u
     fun contentHeight(): Float = (height - safeT - safeB) / u
@@ -161,7 +174,7 @@ class Hud(val host: Main) : View(host) {
 
         // Speed card with a small gauge.
         glass(22f, 4f, 68f, 19.5f, 5.4f)
-        stroke.color = 0xE8F4FAFF
+        stroke.color = 0xE8F4FAFF.toInt()
         stroke.strokeWidth = .9f
         c.drawCircle(30.5f, 12.2f, 4.2f, stroke)
         c.drawLine(30.5f, 12.2f, 33.2f, 9.4f, stroke)
@@ -180,7 +193,7 @@ class Hud(val host: Main) : View(host) {
         text("M", w - 25.5f, 15.8f, 2.9f, .78f)
 
         // Aiming reticle.
-        stroke.color = 0xD9FFFFFF
+        stroke.color = 0xD9FFFFFF.toInt()
         stroke.strokeWidth = .6f
         c.drawCircle(w / 2, h / 2, 2.35f, stroke)
         val gap = 3.5f
@@ -189,7 +202,7 @@ class Hud(val host: Main) : View(host) {
         c.drawLine(w / 2 + gap, h / 2, w / 2 + end, h / 2, stroke)
         c.drawLine(w / 2, h / 2 - end, w / 2, h / 2 - gap, stroke)
         c.drawLine(w / 2, h / 2 + gap, w / 2, h / 2 + end, stroke)
-        fill.color = 0xE8FFFFFF
+        fill.color = 0xE8FFFFFF.toInt()
         c.drawCircle(w / 2, h / 2, .45f, fill)
 
         if (s.state.isEmpty()) {
@@ -198,12 +211,12 @@ class Hud(val host: Main) : View(host) {
             val cy = h - 23f
             fill.color = 0x6E0D1B2A
             c.drawCircle(cx, cy, 16f, fill)
-            stroke.color = 0x9EE4F2FF
+            stroke.color = 0x9EE4F2FF.toInt()
             stroke.strokeWidth = 1.05f
             c.drawCircle(cx, cy, 16f, stroke)
             fill.color = 0x24FFFFFF
             c.drawCircle(cx, cy, 12.7f, fill)
-            fill.color = 0xD9F4FAFF
+            fill.color = 0xD9F4FAFF.toInt()
             fun arrow(ax: Float, ay: Float) {
                 val px = -ay
                 val py = ax
@@ -215,7 +228,7 @@ class Hud(val host: Main) : View(host) {
                 c.drawPath(shape, fill)
             }
             arrow(0f, -1f); arrow(0f, 1f); arrow(-1f, 0f); arrow(1f, 0f)
-            fill.color = 0xC7D5DCE2
+            fill.color = 0xC7D5DCE2.toInt()
             c.drawCircle(cx + dx * 9.3f, cy + dy * 9.3f, 5.2f, fill)
             stroke.color = 0x66FFFFFF
             stroke.strokeWidth = .55f
@@ -225,7 +238,7 @@ class Hud(val host: Main) : View(host) {
             fun aircraftButton(bx: Float, by: Float, up: Boolean, label: String) {
                 fill.color = 0x730D1B2A
                 c.drawCircle(bx, by, 9.3f, fill)
-                stroke.color = 0x9EE4F2FF
+                stroke.color = 0x9EE4F2FF.toInt()
                 stroke.strokeWidth = .85f
                 c.drawCircle(bx, by, 9.3f, stroke)
                 c.save()

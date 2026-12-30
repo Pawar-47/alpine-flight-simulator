@@ -228,7 +228,7 @@ class Scene : GLSurfaceView.Renderer {
             }
             float nl=max(dot(n,sun),0.);
             float vis=sunShadow(n);
-            float ao=kind==5?smoothstep(-.25,.6,local.y):1.;
+            float ao=kind==5?smoothstep(-.25,.6,local.y):(kind==0?mix(.58,1.,clamp(n.y,0.,1.)):1.);
             vec3 bounce=mix(vec3(.22,.19,.15),vec3(.53,.63,.8),n.y*.5+.5);
             float spec=pow(max(dot(reflect(r,n),sun),0.),2./(rough*rough));
             c=c*(bounce*(.65+.35*ao)+vec3(1.24,.87,.55)*nl*vis)+spec*vis*(1.-rough)*vec3(1.,.78,.49);
@@ -364,10 +364,10 @@ class Scene : GLSurfaceView.Renderer {
         trees=data.position()/4;upload(8)
         fun fall(zSite:Float,side:Float){
             var shore=0f
-            for(i in 1..700){val tx=side*i*6f;if(Valley.ground(tx,zSite)>0.0){shore=tx;break}}
+            for(i in 1..700){val tx=side*i*6f;if(Valley.ground(tx.toDouble(),zSite.toDouble())>0.0){shore=tx;break}}
             if(shore==0f)return
             var waterX=shore
-            for(i in 1..90){val tx=shore-side*i*2f;if(Valley.ground(tx,zSite)<=0.0){waterX=tx;break}}
+            for(i in 1..90){val tx=shore-side*i*2f;if(Valley.ground(tx.toDouble(),zSite.toDouble())<=0.0){waterX=tx;break}}
             fun point(t:Float,across:Float):FloatArray{
                 val x=shore+side*170f*(1f-t)+(waterX-shore)*t
                 val z=zSite+(sin(t*4.2)*6.0).toFloat()
