@@ -128,7 +128,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
     private val localEye = floatArrayOf(0f, .93f, -.35f, 1f)
     private val localTarget = floatArrayOf(0f, .68f, -11f, 1f)
     private val localUp = floatArrayOf(0f, 1f, 0f, 0f)
-    private val mirror = FloatArray(16).apply { setIdentityM(this, 0); this[5] = -1f }
+    private val mirror = FloatArray(16).apply { Matrix.setIdentityM(this, 0); this[5] = -1f }
     private val vpReflect = FloatArray(16)
     private val invProj = FloatArray(16)
     private val buffers = IntArray(19)
@@ -477,6 +477,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
           vec3 r=normalize(world-eye);float dist=length(world-eye);
           vec3 n=normalize(cross(dFdx(world),dFdy(world)));
           if(usePlanar<-.5)n=-n;
+          if(usePlanar<-.5 && kind!=6 && world.y<0.)discard;
           vec3 c=color;float alpha=1.;
           if(kind==6){ c=sky(r);dist=5800.; }
           else if(kind==7){pixel=vec4(1.,.96,.92,color.r*(1.-abs(2.*color.g-1.)));return;}
