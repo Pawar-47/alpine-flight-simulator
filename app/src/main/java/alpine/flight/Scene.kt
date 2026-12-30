@@ -9,83 +9,235 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.*
 
-class Scene : GLSurfaceView.Renderer {
-    data class Info(val speed:Int,val alt:Int,val power:Float,val state:String,val z:Double)
-    @Volatile var info=Info(234,180,.6f,"",0.0)
-    var flight=Flight()
-    @Volatile var last=0L
-    @Volatile var thermal=0
-    private var yaw=0.0
-    private var tilt=0.0
-    private var spin=0f
-    private var time=0f
-    private var quality=1f
-    private var average=.0167
-    private var sample=0
-    private val wake=Array(96){FloatArray(7)}
-    private var head=0
-    private var emitted=-1f
-    private var wakeCount=0
-    fun restart(){
-        flight=Flight();last=0L;yaw=0.0;tilt=0.0;spin=0f;time=0f;emitted=-1f;head=0;wakeCount=0
-        wake.forEach { it.fill(0f) }
-    }
-    fun togglePause(){flight.pause();last=0L}
-    fun pauseIfFlying(){if(flight.state.isEmpty()) togglePause()}
-    private val projection=FloatArray(16)
-    private val view=FloatArray(16)
-    private val vp=FloatArray(16)
-    private val model=FloatArray(16)
-    private val plane=FloatArray(16)
-    private val buffers=IntArray(11)
-    private val counts=IntArray(11)
-    private val vao=IntArray(1)
-    private var program=0
-    private var shadowProgram=0
-    private var transform=0
-    private var camera=0
-    private var eye=0
-    private var clock=0
-    private var kind=0
-    private var detail=0
-    private var velocity=0
-    private var uLightVP=0
-    private var shadowMap=0
-    private var shadows=0
-    private var texel=0
-    private var sModel=0
-    private var sKind=0
-    private var sLightVP=0
-    private var trees=0
-    private var surfaceW=1
-    private var surfaceH=1
-    private val lightVP=FloatArray(16)
-    private val lightView=FloatArray(16)
-    private val lightProj=FloatArray(16)
-    private val shadowFbo=IntArray(1)
-    private val shadowTex=IntArray(1)
-    private val shadowColor=IntArray(1)
-    private val shadowSize=1024
-    private val sceneFbo=IntArray(1)
-    private val sceneTex=IntArray(1)
-    private val sceneDepth=IntArray(1)
-    private var sceneW=0
-    private var sceneH=0
-    private var shadowReady=false
-    private val trail=ByteBuffer.allocateDirect(96*12*24).order(ByteOrder.nativeOrder()).asFloatBuffer()
+class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceView.Renderer {
+    data class Info(
+        val speed: Int, val alt: Int, val power: Float, val state: String, val z: Double,
+        val ring: Int = 0, val rings: Int = Tour.COUNT, val tourTime: Float = 0f,
+        val tourComplete: Boolean = false, val tourBanner: Boolean = false,
+        val stalled: Boolean = false, val ringPulse: Int = 0,
+        val x: Double = 0.0, val y: Double = 180.0, val heading: Float = 0f,
+        val ringX: Float = 0f, val ringY: Float = 165f, val ringZ: Float = -600f
+    )
 
-    override fun onSurfaceCreated(gl:GL10?,config:EGLConfig?){
-        sceneFbo[0]=0;sceneTex[0]=0;sceneDepth[0]=0;sceneW=0;sceneH=0
-        val ok=IntArray(1)
-        program=glCreateProgram()
-        fun attach(type:Int,source:String){
-            val shader=glCreateShader(type)
-            glShaderSource(shader,source);glCompileShader(shader)
-            glGetShaderiv(shader,GL_COMPILE_STATUS,ok,0)
-            check(ok[0]!=0){glGetShaderInfoLog(shader)}
-            glAttachShader(program,shader);glDeleteShader(shader)
+    @Volatile var info = Info(234, 180, .6f, "", 0.0)
+    var flight = Flight()
+    @Volatile var last = 0L
+    @Volatile var thermal = 0
+    @Volatile var cockpit = false
+    @Volatile var weatherIndex = 0
+    private val weatherTarget = Weather.preset(0)
+    private val weatherNow = Weather.preset(0)
+    private var cameraBlend = 0f
+    private val tour = Tour()
+    private var tourBanner = false
+    private var ringFlash = 0f
+    private var sessionSeconds = 0f
+    private var sessionDistance = 0f
+    private var sessionMaxAlt = 180f
+    private var sessionTopSpeed = 65f
+    private var sessionRings = 0
+    private var sessionRecorded = false
+
+    private var yaw = 0.0
+    private var tilt = 0.0
+    private var spin = 0f
+    private var time = 0f
+    private var quality = 1f
+    private var average = .0167
+    private var sample = 0
+    private val wake = Array(96) { FloatArray(7) }
+    private var head = 0
+    private var emitted = -1f
+    private var wakeCount = 0
+
+    fun toggleCockpit() {
+        cockpit = !cockpit
+    }
+
+    fun cycleWeather() {
+        weatherIndex = (weatherIndex + 1) % Weather.names.size
+        Weather.preset(weatherIndex).copyInto(weatherTarget)
+    }
+
+    fun restart() {
+        flight = Flight()
+        last = 0L; yaw = 0.0; tilt = 0.0; spin = 0f; time = 0f; emitted = -1f; head = 0; wakeCount = 0
+        wake.forEach { it.fill(0f) }
+        tour.reset(); ringFlash = 0f; tourBanner = false
+        cameraBlend = if (cockpit) 1f else 0f
+        resetSession()
+    }
+
+    fun togglePause() {
+        if (flight.state.isEmpty()) {
+            record("Paused")
+            flight.pause(); last = 0L
+        } else if (flight.state == "Paused") {
+            flight.pause(); last = 0L
+            tourBanner = false
+            resetSession()
+        } else {
+            flight.pause(); last = 0L
         }
-        attach(GL_VERTEX_SHADER,"""#version 300 es
+    }
+
+    fun pauseIfFlying() {
+        if (flight.state.isEmpty()) togglePause()
+    }
+
+    fun resetTour() {
+        tour.reset()
+        ringFlash = 0f
+        tourBanner = false
+    }
+
+    private fun resetSession() {
+        sessionSeconds = 0f
+        sessionDistance = 0f
+        sessionMaxAlt = flight.y.toFloat()
+        sessionTopSpeed = flight.speed.toFloat()
+        sessionRings = 0
+        sessionRecorded = false
+    }
+
+    private fun record(outcome: String) {
+        if (sessionRecorded) return
+        sessionRecorded = true
+        if (sessionSeconds < 1f) return
+        sessionRings = max(sessionRings, tour.current)
+        onFlightEnded(
+            FlightRecord(
+                System.currentTimeMillis(), sessionSeconds.roundToInt().coerceAtLeast(1),
+                sessionDistance.roundToInt(), sessionMaxAlt.roundToInt(),
+                (sessionTopSpeed * 3.6f).roundToInt(), sessionRings, outcome
+            )
+        )
+    }
+
+    private val projection = FloatArray(16)
+    private val view = FloatArray(16)
+    private val vp = FloatArray(16)
+    private val model = FloatArray(16)
+    private val plane = FloatArray(16)
+    private val camEye = FloatArray(4)
+    private val camTarget = FloatArray(4)
+    private val camUp = FloatArray(4)
+    private val cockpitEye = FloatArray(4)
+    private val cockpitTarget = FloatArray(4)
+    private val cockpitUp = FloatArray(4)
+    private val localEye = floatArrayOf(0f, .93f, -.35f, 1f)
+    private val localTarget = floatArrayOf(0f, .68f, -11f, 1f)
+    private val localUp = floatArrayOf(0f, 1f, 0f, 0f)
+    private val buffers = IntArray(17)
+    private val counts = IntArray(17)
+    private val vao = IntArray(1)
+    private var trees = 0
+    private var program = 0
+    private var shadowProgram = 0
+    private var transform = 0
+    private var camera = 0
+    private var eye = 0
+    private var clock = 0
+    private var kind = 0
+    private var detail = 0
+    private var velocity = 0
+    private var uLightVP = 0
+    private var shadowMap = 0
+    private var shadows = 0
+    private var texel = 0
+    private var detailMap = 0
+    private var uResolution = 0
+    private var uPulse = 0
+    private var uSun = 0
+    private var uLightColor = 0
+    private var uGlowColor = 0
+    private var uSunPower = 0
+    private var uSkyLow = 0
+    private var uSkyHigh = 0
+    private var uAmbient = 0
+    private var uFog = 0
+    private var uCloud = 0
+    private var uWaves = 0
+    private var uWater = 0
+    private var uFogTint = 0
+    private var sModel = 0
+    private var sKind = 0
+    private var sLightVP = 0
+    private var surfaceW = 1
+    private var surfaceH = 1
+    private val lightVP = FloatArray(16)
+    private val lightView = FloatArray(16)
+    private val lightProj = FloatArray(16)
+    private val shadowFbo = IntArray(1)
+    private val shadowTex = IntArray(1)
+    private val shadowColor = IntArray(1)
+    private val shadowSize = 1024
+    private val sceneFbo = IntArray(1)
+    private val sceneTex = IntArray(1)
+    private val sceneDepth = IntArray(1)
+    private val detailTex = IntArray(1)
+    private var sceneW = 0
+    private var sceneH = 0
+    private var shadowReady = false
+    private val trail = ByteBuffer.allocateDirect(96 * 12 * 24).order(ByteOrder.nativeOrder()).asFloatBuffer()
+
+    private fun makeDetailTexture(): ByteBuffer {
+        val n = 256
+        val buf = ByteBuffer.allocateDirect(n * n * 4)
+        fun hash(x: Int, y: Int, seed: Int): Float {
+            var h = x * 1619 + y * 31337 + seed * 6971 + 1013
+            h = (h shl 13) xor h
+            h = h * (h * h * 15731 + 789221) + 1376312589
+            return (h and 0x7fffffff).toFloat() / 2147483647f
+        }
+        fun tile(px: Float, py: Float, cells: Int, seed: Int): Float {
+            val gx = px / n * cells
+            val gy = py / n * cells
+            val x0 = floor(gx).toInt()
+            val y0 = floor(gy).toInt()
+            val fx = gx - x0
+            val fy = gy - y0
+            fun c(ix: Int, iy: Int): Float {
+                val wx = ((ix % cells) + cells) % cells
+                val wy = ((iy % cells) + cells) % cells
+                return hash(wx, wy, seed)
+            }
+            val sx = fx * fx * (3f - 2f * fx)
+            val sy = fy * fy * (3f - 2f * fy)
+            val a = c(x0, y0); val b = c(x0 + 1, y0)
+            val d = c(x0, y0 + 1); val e = c(x0 + 1, y0 + 1)
+            val top = a + (b - a) * sx
+            val bot = d + (e - d) * sx
+            return top + (bot - top) * sy
+        }
+        for (y in 0 until n) for (x in 0 until n) {
+            val px = x.toFloat(); val py = y.toFloat()
+            val r = .5f * tile(px, py, 4, 11) + .3f * tile(px, py, 11, 23) + .2f * tile(px, py, 31, 37)
+            val strata = sin((py / n * 7f + tile(px, py, 5, 51) * 1.2f) * 2f * PI.toFloat())
+            val g = .5f + .22f * strata + .28f * tile(px, py, 23, 67)
+            val b = .58f * tile(px, py, 7, 71) + .42f * tile(px, py, 19, 83)
+            buf.put((r.coerceIn(0f, 1f) * 255).toInt().toByte())
+            buf.put((g.coerceIn(0f, 1f) * 255).toInt().toByte())
+            buf.put((b.coerceIn(0f, 1f) * 255).toInt().toByte())
+            buf.put(0xff.toByte())
+        }
+        buf.rewind()
+        return buf
+    }
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        sceneFbo[0] = 0; sceneTex[0] = 0; sceneDepth[0] = 0; sceneW = 0; sceneH = 0
+        detailTex[0] = 0
+        val ok = IntArray(1)
+        program = glCreateProgram()
+        fun attach(type: Int, source: String) {
+            val shader = glCreateShader(type)
+            glShaderSource(shader, source); glCompileShader(shader)
+            glGetShaderiv(shader, GL_COMPILE_STATUS, ok, 0)
+            check(ok[0] != 0) { glGetShaderInfoLog(shader) }
+            glAttachShader(program, shader); glDeleteShader(shader)
+        }
+        attach(GL_VERTEX_SHADER, """#version 300 es
         precision highp float;
         precision highp int;
         layout(location=0) in vec3 pos;
@@ -94,13 +246,16 @@ class Scene : GLSurfaceView.Renderer {
         uniform mat4 vp,model,lightVP;
         uniform int kind;
         uniform vec3 eye;
-        uniform float detail;
+        uniform float detail,clock;
         out vec3 color,world,local;
         out vec4 lightPos;
         void main(){
           vec3 p=pos;
           if(kind==5){
+            float h=clamp(pos.y/.82,0.,1.);
             p=root.xyz+pos*root.w;
+            p.x+=sin(clock*1.7+root.x*.07+root.z*.03)*.018*root.w*h*h;
+            p.z+=cos(clock*1.3+root.x*.05)*.012*root.w*h*h;
             if(distance((model*vec4(root.xyz,1.)).xyz,eye)>900.+detail*1800.)p=root.xyz;
           }
           world=(model*vec4(p,1.)).xyz;
@@ -110,23 +265,25 @@ class Scene : GLSurfaceView.Renderer {
           if(kind==6)gl_Position.z=gl_Position.w*.999999;
         }
         """)
-        attach(GL_FRAGMENT_SHADER,"""#version 300 es
+        attach(GL_FRAGMENT_SHADER, """#version 300 es
         precision highp float;
         precision highp int;
         in vec3 color,world,local;
         in vec4 lightPos;
         uniform vec3 eye,velocity;
-        uniform float clock,detail,texel;
+        uniform float clock,detail,texel,sunPower,ambient,fogDensity,cloudThreshold,waves,pulse;
+        uniform vec2 resolution;
         uniform int kind;
+        uniform vec3 sun,lightColor,glowColor,skyLow,skyHigh,waterDeep,fogTint;
         uniform highp sampler2D shadowMap;
+        uniform highp sampler2D detailMap;
         uniform bool shadows;
         out vec4 pixel;
-        const vec3 sun=vec3(.329,.143,-.9335);
         float sunShadow(vec3 n){
           if(!shadows)return 1.;
           vec3 p=lightPos.xyz/lightPos.w*.5+.5;
           if(p.x<.002||p.x>.998||p.y<.002||p.y>.998||p.z>1.)return 1.;
-          float bias=.00045+.0017*(1.-max(dot(n,sun),0.));
+          float bias=.0004+.0016*(1.-max(dot(n,sun),0.));
           float s=0.;
           s+=step(p.z-bias,texture(shadowMap,p.xy+vec2(-.75,-.75)*texel).r);
           s+=step(p.z-bias,texture(shadowMap,p.xy+vec2(.75,-.75)*texel).r);
@@ -144,35 +301,85 @@ class Scene : GLSurfaceView.Renderer {
             mix(mix(hash(a+z),hash(a+x+z),b.x),mix(hash(a+y+z),hash(a+x+y+z),b.x),b.y),b.z);
         }
         vec3 sky(vec3 r){
+          float h=max(r.y,0.);
+          float horizon=exp(-h*4.2);
+          vec3 c=mix(skyHigh,skyLow,clamp(horizon*.9+.12*(1.-smoothstep(0.,.28,h)),0.,1.));
           float s=max(dot(r,sun),0.);
-          return mix(vec3(1.,.76,.61),vec3(.18,.42,.82),smoothstep(-.05,.55,r.y))+
-            vec3(1.,.52,.18)*(pow(s,22.)*.48+pow(s,380.)*.95+pow(s,9500.)*5.);
+          c+=glowColor*(pow(s,8.)*.24+pow(s,90.)*.36+pow(s,900.)*.9+pow(s,9000.)*4.2);
+          c=mix(c,skyLow,(1.-smoothstep(-.06,.14,r.y))*.28);
+          return c;
         }
         vec3 air(vec3 c,vec3 r,float dist){
           float T=1.;vec3 light=vec3(0.);
           int steps=int(2.5+3.5*detail);
           float ds=min(dist,5800.)/float(steps);
-          float phase=pow(max(dot(r,sun),0.),12.);
+          float phase=pow(max(dot(r,sun),0.),8.)*.65+.25;
           for(int i=0;i<6;i++){
             if(i>=steps || T<.025)break;
             vec3 p=eye+r*(float(i)+.5)*ds;
-            float low=exp(-abs(p.y-80.)*.009);
-            float layer=smoothstep(600.,900.,p.y)*(1.-smoothstep(980.,1450.,p.y));
-            float n=noise(p*vec3(.0022,.007,.0022)+vec3(clock*.009,0,0));
-            float cloud=layer*smoothstep(.48,.73,n);
-            float density=.00009+low*(.00015+.0009*smoothstep(.43,.8,n))+cloud*.005;
+            float h=exp(-abs(p.y-75.)*.011);
+            float layer=smoothstep(560.,860.,p.y)*(1.-smoothstep(1000.,1550.,p.y));
+            float n=noise(p*vec3(.0021,.0068,.0021)+vec3(clock*.011,0.,clock*.004));
+            float cloud=0.;
+            if(layer>.01 && n>cloudThreshold-.06){
+              float n2=noise(p*.013+vec3(clock*.02,0.,0.));
+              cloud=layer*smoothstep(cloudThreshold,cloudThreshold+.2,n*.78+n2*.22);
+            }
+            float mist=smoothstep(.38,.8,n);
+            float density=(.000075+h*(.00016+.0008*mist)+cloud*.0065)*fogDensity;
             float a=1.-exp(-density*ds);
-            float shade=.32+.68*n;
-            light+=T*a*(vec3(.48,.59,.78)+vec3(.58,.37,.19)*shade*(.55+phase));T*=1.-a;
+            float shade=.3+.7*clamp(n*.6+cloud*.4,0.,1.);
+            light+=T*a*(fogTint*ambient+lightColor*shade*phase*.32);T*=1.-a;
           }
           return c*T+light;
         }
-        vec3 rock(vec3 p,vec3 n){
-          float grain=noise(p*.07)*.55+noise(p*.43)*.3+noise(p*1.9)*.15;
-          float slope=smoothstep(.52,.88,n.y+grain*.12);
-          vec3 base=mix(vec3(.32,.275,.24),vec3(.115,.232,.078),slope*(1.-smoothstep(260.,650.,p.y)));
-          base=mix(base,vec3(.92,.95,1.),smoothstep(670.,880.,p.y+grain*200.-(1.-n.y)*400.));
-          return base*(.54+grain*.92);
+        vec4 terrain(vec3 p,vec3 n){
+          vec3 dx=texture(detailMap,p.xz*.016).rgb;
+          vec3 df=texture(detailMap,p.xz*.085).rgb;
+          float grain=dx.g*.55+df.g*.30+noise(p*.33)*.15;
+          float slope=smoothstep(.50,.86,n.y+grain*.12);
+          float strata=sin(p.y*.14+dx.r*6.+noise(p*.014)*2.4);
+          vec3 rockCol=mix(vec3(.19,.165,.14),vec3(.44,.375,.30),dx.r)*(.72+.24*(strata*.5+.5)+.24*df.b);
+          vec3 grass=mix(vec3(.045,.12,.028),vec3(.27,.34,.105),dx.r*.55+noise(p*.065)*.45);
+          float grassMask=slope*(1.-smoothstep(310.,620.,p.y+dx.r*150.));
+          vec3 c=mix(rockCol,grass,grassMask);
+          float shore=1.-smoothstep(1.5,15.,p.y);
+          c=mix(c,vec3(.28,.24,.18)*(.68+.55*df.r),shore*.8);
+          float snowMask=smoothstep(640.,850.,p.y+dx.r*190.-(1.-n.y)*480.);
+          vec3 snow=mix(vec3(.66,.77,.90),vec3(.95,.98,1.),df.b);
+          c=mix(c,snow,snowMask);
+          float rough=mix(.84,.58,snowMask);
+          rough=mix(rough,.76,shore*.4);
+          return vec4(c,rough);
+        }
+        vec3 pbr(vec3 n,vec3 v,vec3 l,vec3 albedo,float rough,float metal,vec3 radiance){
+          float ndl=max(dot(n,l),0.);
+          if(ndl<=0.)return vec3(0.);
+          float ndv=max(dot(n,v),1e-4);
+          vec3 h=normalize(v+l);
+          float ndh=max(dot(n,h),0.);
+          float vdh=max(dot(v,h),0.);
+          float a=max(rough*rough,.0025);
+          float a2=a*a;
+          float d=ndh*ndh*(a2-1.)+1.;
+          float D=a2/(3.14159*d*d);
+          float k=a*.5;
+          float G=(ndl/(ndl*(1.-k)+k))*(ndv/(ndv*(1.-k)+k));
+          vec3 F0=mix(vec3(.04),albedo,metal);
+          vec3 F=F0+(1.-F0)*pow(1.-vdh,5.);
+          vec3 spec=F*D*G/max(4.*ndv*ndl,.001);
+          vec3 diff=albedo*(1.-metal)/3.14159;
+          return (diff+spec)*radiance*ndl;
+        }
+        vec3 grade(vec3 c){
+          c=pow(max(c,vec3(0.)),vec3(.82));
+          float l=dot(c,vec3(.2126,.7152,.0722));
+          c=mix(vec3(l),c,1.10);
+          c=(c-.5)*1.06+.5;
+          vec2 q=gl_FragCoord.xy/max(resolution,vec2(1.));
+          float vig=smoothstep(.35,1.05,length(q-.5)*1.35);
+          c*=mix(1.,.84,vig);
+          return clamp(c,0.,1.);
         }
         void main(){
           vec3 r=normalize(world-eye);float dist=length(world-eye);
@@ -181,80 +388,153 @@ class Scene : GLSurfaceView.Renderer {
           if(kind==6){ c=sky(r);dist=5800.; }
           else if(kind==7){pixel=vec4(1.,.96,.92,color.r*(1.-abs(2.*color.g-1.)));return;}
           else if(kind==9){
-            float flow=fract(color.g*7.-clock*2.3+sin(color.r*6.28)*.045);
-            float foam=smoothstep(.08,.28,flow)*(1.-smoothstep(.58,.9,flow));
-            vec3 water=mix(vec3(.28,.55,.68),vec3(.94,.98,1.),.22+foam*.72);
-            water*=.7+.35*color.r;
-            pixel=vec4(pow(water,vec3(.83)),(.58+.32*foam)*(1.-smoothstep(.86,1.,color.g)));return;
+            float n1=noise(vec3(world.x*.16,color.g*9.-clock*2.8+world.z*.05,world.z*.16));
+            float flow=fract(color.g*8.-clock*2.5+sin(color.r*6.28)*.055+n1*.16);
+            float foam=smoothstep(.06,.28,flow)*(1.-smoothstep(.55,.9,flow));
+            vec3 water=mix(vec3(.24,.52,.66),vec3(.94,.98,1.),.18+foam*.78);
+            water*=.68+.4*color.r;
+            float spray=(1.-smoothstep(.82,1.,color.g))*(.35+.65*n1);
+            water=mix(water,vec3(.88,.94,.97),spray*.55);
+            pixel=vec4(grade(water),(.52+.4*foam)*(1.-smoothstep(.9,1.,color.g)));return;
           }
           else if(kind==10){
-            vec2 uv=world.xz;
-            float ripple=noise(vec3(uv*.16,clock*.36));
-            n=normalize(vec3(.048*sin(uv.y*.4+clock)+.065*(ripple-.5),1.,.05*cos(uv.x*.52+clock*.78)));
-            vec3 refl=reflect(r,n);float fres=.035+.965*pow(1.-clamp(-dot(r,n),0.,1.),5.);
-            float glint=pow(max(dot(refl,sun),0.),480.);
+            vec2 uv=world.xz;float t=clock;
+            float w1=noise(vec3(uv*.085,t*.22));
+            float w2=noise(vec3(uv*.24+vec2(2.3,1.1),t*.36));
+            float w3=noise(vec3(uv*.61-vec2(1.7,4.2),t*.52));
+            vec3 wn=normalize(vec3(
+              (w1-.5)*.10*waves+(w2-.5)*.10*waves+(w3-.5)*.06*waves+sin(uv.y*.35+t)*.025*waves,1.,
+              (w1-.5)*.09*waves+(w2-.5)*.11*waves+(w3-.5)*.06*waves+cos(uv.x*.42+t*.8)*.025*waves));
+            n=normalize(wn);
+            vec3 refl=reflect(r,n);
+            float fres=.02+.98*pow(1.-clamp(dot(-r,n),0.,1.),5.);
+            float glint=pow(max(dot(refl,sun),0.),520.)*sunPower;
             float gx=world.x*.0005113;
             float gz=world.z*.0005113+3.14159265;
             float d=abs(sin((gx-.075*sin(5.*gz)-.035*sin(11.*gz))*.5))*3900.;
             float shore=1.-smoothstep(380.,560.,d);
-            float foam=shore*(.45+.55*smoothstep(.42,.78,ripple+sin(world.x*.23+world.z*.29+clock*2.)*.2));
-            vec3 deep=mix(vec3(.018,.13,.21),vec3(.035,.23,.30),ripple);
+            float shoreFoam=shore*(.45+.55*smoothstep(.42,.78,w2+sin(world.x*.23+world.z*.29+t*2.)*.2));
+            float caps=smoothstep(.64,.86,w2)*smoothstep(1.15,1.75,waves)*.55;
+            float foam=max(shoreFoam,caps);
+            vec3 deep=mix(waterDeep*.55,waterDeep*1.25,w1*.6+w2*.4);
+            float crest=smoothstep(.58,.84,w2);
+            deep=mix(deep,waterDeep*1.9+vec3(0.,.035,.03),crest*.32);
             vec3 rc=sky(refl);
             float ridge=1.-smoothstep(.02,.2,refl.y);
-            rc=mix(rc,vec3(.12,.24,.2)+vec3(.42,.32,.22)*(1.-clamp(refl.y,0.,1.)),ridge*.72);
-            c=mix(deep,rc,fres*.82)+glint*vec3(1.,.69,.32);
-            c=mix(c,vec3(.88,.95,1.),foam*.82);
-            alpha=mix(.72,.95,smoothstep(390.,780.,d));alpha=max(alpha,foam*.9);
+            rc=mix(rc,vec3(.10,.21,.18)+vec3(.42,.32,.22)*(1.-clamp(refl.y,0.,1.)),ridge*.74);
+            c=mix(deep,rc,fres*.86)+glint*lightColor*1.5;
+            c=mix(c,vec3(.86,.93,.97),foam*.84);
+            alpha=mix(.70,.95,smoothstep(390.,780.,d));alpha=max(alpha,foam*.9);
+          }
+          else if(kind==12){
+            if(dot(n,r)>0.)n=-n;
+            float face=max(dot(n,-r),0.);
+            float f=pow(1.-face,4.);
+            vec3 rc=sky(reflect(r,n));
+            vec3 tint=mix(vec3(.035,.085,.12),rc,.30+.62*f);
+            float sp=pow(max(dot(reflect(r,n),sun),0.),260.)*sunPower;
+            tint+=lightColor*sp*.9;
+            pixel=vec4(grade(tint),.16+.5*f);return;
+          }
+          else if(kind==14){
+            vec3 e=color*(1.25+.25*sin(clock*4.+world.x));
+            pixel=vec4(grade(e),1.);return;
+          }
+          else if(kind==11){
+            vec3 glow=mix(vec3(.20,.82,1.),vec3(1.,.78,.25),pulse);
+            float shimmer=.82+.18*sin(clock*5.+world.y*.08);
+            glow*=shimmer*(.7+.35*max(dot(n,sun),0.));
+            pixel=vec4(grade(air(glow,r,dist)),1.);return;
           }
           else{
-            float rough=.78;
+            float rough=.75;float metal=0.;vec3 emissive=vec3(0.);
             if(kind==0){
+              if(detail>.35){
+                vec2 uv=world.xz*.016;
+                float h0=texture(detailMap,uv).g;
+                float hx=texture(detailMap,uv+vec2(.012,0.)).g;
+                float hz=texture(detailMap,uv+vec2(0.,.012)).g;
+                n=normalize(n+vec3(h0-hx,0.,h0-hz)*1.7);
+              }
+              vec4 surf=terrain(world,n);c=surf.rgb;rough=surf.a;
               vec3 delta=velocity*.014*(1.-smoothstep(5.,350.,dist));
-              c=rock(world,n);
-              if(length(delta)>.12)c=(c*2.+rock(world+delta,n)+rock(world-delta,n))*.25;
+              if(length(delta)>.12){
+                vec4 s2=terrain(world+delta,n);vec4 s3=terrain(world-delta,n);
+                c=(c+s2.rgb+s3.rgb)/3.;rough=(rough+s2.a+s3.a)/3.;
+              }
             }else if(kind==5){
-              c*=.64+.68*noise(world*1.8);
-              if(color.g>color.r)c+=vec3(.035,.07,.008)*max(0.,dot(r,sun));
+              c*=.62+.6*noise(world*1.7)+.2*texture(detailMap,world.xz*.11).g;
+              rough=.78;
+              if(color.g>color.r)c+=vec3(.025,.055,.006)*(.45+.55*max(dot(r,sun),0.))*sunPower;
+            }else if(kind==16){
+              c*=.68+.5*texture(detailMap,world.xz*.16).r+.25*noise(world*.9);
+              rough=.88;
+            }else if(kind==15){
+              vec3 tex=texture(detailMap,world.xy*.12).rgb;
+              c*=.82+.28*tex.b;
+              rough=color.b>color.r*.75?.78:.68;
+              if(color.r>.88 && color.g>.62 && color.b<.58){
+                emissive=vec3(1.,.62,.28)*(.55+.45*(1.-smoothstep(.6,1.1,sunPower)));
+                c=vec3(.65,.42,.18);rough=.35;
+              }
+            }else if(kind==13){
+              rough=.62;metal=.1;
+              if(color.g>color.r*1.25 && color.g>.45)emissive=color*.85;
+              if(color.r>color.g*1.35 && color.r>.55 && color.b<.35)emissive=color*.7;
             }else{
-              rough=.29;
-              if(color.b>color.r*1.6){c=mix(c,sky(reflect(r,n)),.52);rough=.12;}
-              else if(color.r>.7){
+              rough=.24;metal=.12;
+              if(color.b>color.r*1.06 && color.r>.42){metal=.78;rough=.27;}
+              if(color.r>.7){
                 float seam=abs(fract(local.x*1.2+.5)-.5);
-                if(abs(local.x)>.75)c*=.68+.32*smoothstep(.002,.012,seam);
+                if(abs(local.x)>.75)c*=.69+.31*smoothstep(.002,.012,seam);
                 else{
                   float ring=abs(fract(local.z*1.45+.5)-.5);
-                  c*=.82+.18*smoothstep(.006,.028,ring);
+                  c*=.83+.17*smoothstep(.006,.028,ring);
                 }
               }
+              c*=.93+.12*texture(detailMap,local.xz*.27+local.y*.1).b;
+              if(metal>.5)rough=.26;
             }
-            float nl=max(dot(n,sun),0.);
             float vis=sunShadow(n);
-            float ao=kind==5?smoothstep(-.25,.6,local.y):(kind==0?mix(.58,1.,clamp(n.y,0.,1.)):1.);
-            vec3 bounce=mix(vec3(.22,.19,.15),vec3(.53,.63,.8),n.y*.5+.5);
-            float spec=pow(max(dot(reflect(r,n),sun),0.),2./(rough*rough));
-            c=c*(bounce*(.65+.35*ao)+vec3(1.24,.87,.55)*nl*vis)+spec*vis*(1.-rough)*vec3(1.,.78,.49);
+            vec3 v=-r;
+            vec3 radiance=lightColor*sunPower*vis*2.4;
+            float ao=kind==5?smoothstep(-.25,.6,local.y):(kind==0?mix(.6,1.,clamp(n.y,0.,1.)):1.);
+            vec3 direct=pbr(n,v,sun,c,rough,metal,radiance);
+            vec3 refl=reflect(r,n);
+            vec3 env=sky(refl);
+            vec3 F0=mix(vec3(.04),c,metal);
+            float fres=pow(1.-clamp(dot(n,v),0.,1.),5.);
+            vec3 Fenv=F0+(max(vec3(1.-rough),F0)-F0)*fres;
+            vec3 ambDiff=c*(1.-metal)*mix(vec3(.13,.15,.19),vec3(.46,.58,.78),n.y*.5+.5)*ambient*(.55+.45*ao)*1.05;
+            vec3 ambSpec=env*Fenv*(1.-rough*.78)*(metal>.5?1.:.42)*ambient*ao*1.35;
+            c=direct+ambDiff+ambSpec+emissive;
           }
-          if(kind==0||kind==5||kind==6||kind==10)c=air(c,r,dist);
-          pixel=vec4(pow(max(c,vec3(0.)),vec3(.83)),alpha);
+          if(kind==0||kind==5||kind==6||kind==10||kind==11)c=air(c,r,dist);
+          pixel=vec4(grade(c),alpha);
         }
         """)
-        glLinkProgram(program);glGetProgramiv(program,GL_LINK_STATUS,ok,0)
-        check(ok[0]!=0){glGetProgramInfoLog(program)}
+        glLinkProgram(program); glGetProgramiv(program, GL_LINK_STATUS, ok, 0)
+        check(ok[0] != 0) { glGetProgramInfoLog(program) }
         glUseProgram(program)
-        fun uniform(name:String)=glGetUniformLocation(program,name)
-        transform=uniform("model");camera=uniform("vp");eye=uniform("eye");clock=uniform("clock")
-        kind=uniform("kind");detail=uniform("detail");velocity=uniform("velocity")
-        uLightVP=uniform("lightVP");shadowMap=uniform("shadowMap");shadows=uniform("shadows");texel=uniform("texel")
+        fun uniform(name: String) = glGetUniformLocation(program, name)
+        transform = uniform("model"); camera = uniform("vp"); eye = uniform("eye"); clock = uniform("clock")
+        kind = uniform("kind"); detail = uniform("detail"); velocity = uniform("velocity")
+        uLightVP = uniform("lightVP"); shadowMap = uniform("shadowMap"); shadows = uniform("shadows"); texel = uniform("texel")
+        detailMap = uniform("detailMap"); uResolution = uniform("resolution"); uPulse = uniform("pulse")
+        uSun = uniform("sun"); uLightColor = uniform("lightColor"); uGlowColor = uniform("glowColor")
+        uSunPower = uniform("sunPower"); uSkyLow = uniform("skyLow"); uSkyHigh = uniform("skyHigh")
+        uAmbient = uniform("ambient"); uFog = uniform("fogDensity"); uCloud = uniform("cloudThreshold")
+        uWaves = uniform("waves"); uWater = uniform("waterDeep"); uFogTint = uniform("fogTint")
 
-        val shadow=glCreateProgram()
-        fun sAttach(type:Int,source:String){
-            val shader=glCreateShader(type)
-            glShaderSource(shader,source);glCompileShader(shader)
-            glGetShaderiv(shader,GL_COMPILE_STATUS,ok,0)
-            check(ok[0]!=0){glGetShaderInfoLog(shader)}
-            glAttachShader(shadow,shader);glDeleteShader(shader)
+        val shadow = glCreateProgram()
+        fun sAttach(type: Int, source: String) {
+            val shader = glCreateShader(type)
+            glShaderSource(shader, source); glCompileShader(shader)
+            glGetShaderiv(shader, GL_COMPILE_STATUS, ok, 0)
+            check(ok[0] != 0) { glGetShaderInfoLog(shader) }
+            glAttachShader(shadow, shader); glDeleteShader(shader)
         }
-        sAttach(GL_VERTEX_SHADER,"""#version 300 es
+        sAttach(GL_VERTEX_SHADER, """#version 300 es
         precision highp float;
         layout(location=0) in vec3 pos;
         layout(location=1) in vec3 tint;
@@ -267,281 +547,573 @@ class Scene : GLSurfaceView.Renderer {
           gl_Position=lightVP*model*vec4(p,1.);
         }
         """)
-        sAttach(GL_FRAGMENT_SHADER,"""#version 300 es
+        sAttach(GL_FRAGMENT_SHADER, """#version 300 es
         precision mediump float;
         out vec4 pixel;
         void main(){pixel=vec4(1.);}
         """)
-        glLinkProgram(shadow);glGetProgramiv(shadow,GL_LINK_STATUS,ok,0)
-        check(ok[0]!=0){glGetProgramInfoLog(shadow)}
-        shadowProgram=shadow
-        sLightVP=glGetUniformLocation(shadow,"lightVP")
-        sModel=glGetUniformLocation(shadow,"model")
-        sKind=glGetUniformLocation(shadow,"kind")
+        glLinkProgram(shadow); glGetProgramiv(shadow, GL_LINK_STATUS, ok, 0)
+        check(ok[0] != 0) { glGetProgramInfoLog(shadow) }
+        shadowProgram = shadow
+        sLightVP = glGetUniformLocation(shadow, "lightVP")
+        sModel = glGetUniformLocation(shadow, "model")
+        sKind = glGetUniformLocation(shadow, "kind")
 
-        glGenFramebuffers(1,shadowFbo,0);glBindFramebuffer(GL_FRAMEBUFFER,shadowFbo[0])
-        glGenTextures(1,shadowTex,0);glBindTexture(GL_TEXTURE_2D,shadowTex[0])
-        glTexImage2D(GL_TEXTURE_2D,0,GL_DEPTH_COMPONENT24,shadowSize,shadowSize,0,GL_DEPTH_COMPONENT,GL_UNSIGNED_INT,null)
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST)
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST)
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE)
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE)
-        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,shadowTex[0],0)
-        glGenRenderbuffers(1,shadowColor,0);glBindRenderbuffer(GL_RENDERBUFFER,shadowColor[0])
-        glRenderbufferStorage(GL_RENDERBUFFER,GL_RGBA8,shadowSize,shadowSize)
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_RENDERBUFFER,shadowColor[0])
-        glDrawBuffers(1,intArrayOf(GL_COLOR_ATTACHMENT0),0)
-        shadowReady=glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE
-        glBindFramebuffer(GL_FRAMEBUFFER,0)
-        glClearColor(0f,0f,0f,1f)
-        glEnable(GL_DEPTH_TEST);glGenBuffers(buffers.size,buffers,0);glGenVertexArrays(1,vao,0);glBindVertexArray(vao[0])
-        val data=ByteBuffer.allocateDirect((Valley.size*Valley.size*6+12)*24).order(ByteOrder.nativeOrder()).asFloatBuffer()
-        fun vertex(x:Float,y:Float,z:Float,c:Int){
-            data.put(x).put(y).put(z).put(if(c<0) -1f else (c shr 16)/255f).put((c shr 8 and 255)/255f).put((c and 255)/255f)
+        glGenFramebuffers(1, shadowFbo, 0); glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo[0])
+        glGenTextures(1, shadowTex, 0); glBindTexture(GL_TEXTURE_2D, shadowTex[0])
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, shadowSize, shadowSize, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, null)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, shadowTex[0], 0)
+        glGenRenderbuffers(1, shadowColor, 0); glBindRenderbuffer(GL_RENDERBUFFER, shadowColor[0])
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, shadowSize, shadowSize)
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, shadowColor[0])
+        glDrawBuffers(1, intArrayOf(GL_COLOR_ATTACHMENT0), 0)
+        shadowReady = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+
+        glGenTextures(1, detailTex, 0)
+        val tex = makeDetailTexture()
+        glBindTexture(GL_TEXTURE_2D, detailTex[0])
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex)
+        glGenerateMipmap(GL_TEXTURE_2D)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT)
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, detailTex[0]); glActiveTexture(GL_TEXTURE0)
+
+        glClearColor(0f, 0f, 0f, 1f)
+        glEnable(GL_DEPTH_TEST); glGenBuffers(buffers.size, buffers, 0); glGenVertexArrays(1, vao, 0); glBindVertexArray(vao[0])
+        val data = ByteBuffer.allocateDirect((Valley.size * Valley.size * 6 + 12) * 24).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        fun vertex(x: Float, y: Float, z: Float, c: Int) {
+            data.put(x).put(y).put(z).put(if (c < 0) -1f else (c shr 16) / 255f).put((c shr 8 and 255) / 255f).put((c and 255) / 255f)
         }
-        fun upload(i:Int){
-            counts[i]=data.position()/6;data.flip();glBindBuffer(GL_ARRAY_BUFFER,buffers[i]);glBufferData(GL_ARRAY_BUFFER,data.remaining()*4,data,GL_STATIC_DRAW);data.clear()
+        fun upload(i: Int) {
+            counts[i] = data.position() / 6; data.flip(); glBindBuffer(GL_ARRAY_BUFFER, buffers[i])
+            glBufferData(GL_ARRAY_BUFFER, data.remaining() * 4, data, GL_STATIC_DRAW); data.clear()
         }
-        fun land(i:Int,j:Int)=vertex((i-128)*48f,Valley.node(i,j),(j-128)*48f,-1)
-        for(i in 0..255)for(j in 0..255){
-            land(i,j);land(i,j+1);land(i+1,j);land(i+1,j);land(i,j+1);land(i+1,j+1)
+        fun land(i: Int, j: Int) = vertex((i - 128) * 48f, Valley.node(i, j), (j - 128) * 48f, -1)
+        for (i in 0..255) for (j in 0..255) {
+            land(i, j); land(i, j + 1); land(i + 1, j); land(i + 1, j); land(i, j + 1); land(i + 1, j + 1)
         }
         upload(0)
-        fun lake(i:Int,j:Int)=vertex(i*6144f,0f,j*6144f,0x26779d)
-        lake(-1,-1);lake(-1,1);lake(1,-1);lake(-1,1);lake(1,1);lake(1,-1);upload(10)
-        val red=0xf31331;val white=0xf8faff;val dark=0x192333
-        fun shell(x:Float,y:Float,z:Float,w:Float,h:Float,l:Float,c:Int,taper:Float=0f){
-            fun p(i:Int,j:Int){
-                val a=i*PI/18;val b=j*PI/32;val radius=(sin(a)*(1-taper*cos(a))).toFloat()
-                vertex(x+w*radius*cos(b).toFloat(),y+h*radius*sin(b).toFloat(),z+l*cos(a).toFloat(),c)
+        fun lake(i: Int, j: Int) = vertex(i * 6144f, 0f, j * 6144f, 0x26779d)
+        lake(-1, -1); lake(-1, 1); lake(1, -1); lake(-1, 1); lake(1, 1); lake(1, -1); upload(10)
+
+        fun shoreX(zSite: Float, side: Float): Float {
+            for (i in 1..750) {
+                val tx = side * i * 6f
+                if (Valley.ground(tx.toDouble(), zSite.toDouble()) > 1.2) return tx
             }
-            for(i in 0..17)for(j in 0..63){p(i,j);p(i+1,j);p(i,j+1);p(i,j+1);p(i+1,j);p(i+1,j+1)}
+            return 0f
         }
-        fun foil(start:Float,end:Float,z:Float,chord:Float,y:Float,c:Int){
-            for(side in listOf(-1f,1f)){
-                fun p(d:Float,j:Int){
-                    val a=j*PI/16;val f=1f-.058f*d
-                    vertex(side*d,y+.034f*d+.105f*chord*f*sin(a).toFloat(),z+.055f*d+chord*f*cos(a).toFloat(),c)
+        fun tri(ax: Float, ay: Float, az: Float, bx: Float, by: Float, bz: Float, cx: Float, cy: Float, cz: Float, c: Int) {
+            vertex(ax, ay, az, c); vertex(bx, by, bz, c); vertex(cx, cy, cz, c)
+        }
+        fun quad(ax: Float, ay: Float, az: Float, bx: Float, by: Float, bz: Float, cx: Float, cy: Float, cz: Float, dx: Float, dy: Float, dz: Float, c: Int) {
+            tri(ax, ay, az, bx, by, bz, cx, cy, cz, c); tri(ax, ay, az, cx, cy, cz, dx, dy, dz, c)
+        }
+        fun box(cx: Float, cy: Float, cz: Float, hx: Float, hy: Float, hz: Float, c: Int) {
+            val x0 = cx - hx; val x1 = cx + hx; val y0 = cy - hy; val y1 = cy + hy; val z0 = cz - hz; val z1 = cz + hz
+            quad(x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, c)
+            quad(x0, y0, z0, x1, y0, z0, x1, y1, z0, x0, y1, z0, c)
+            quad(x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, c)
+            quad(x1, y0, z0, x1, y0, z1, x1, y1, z1, x1, y1, z0, c)
+            quad(x0, y1, z0, x1, y1, z0, x1, y1, z1, x0, y1, z1, c)
+            quad(x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1, c)
+        }
+        fun roof(cx: Float, cy: Float, cz: Float, hx: Float, hz: Float, rise: Float, c: Int) {
+            val x0 = cx - hx; val x1 = cx + hx; val z0 = cz - hz; val z1 = cz + hz; val ry = cy + rise
+            quad(x0, cy, z0, x0, cy, z1, cx, ry, z1, cx, ry, z0, c)
+            quad(x1, cy, z0, cx, ry, z0, cx, ry, z1, x1, cy, z1, c)
+            tri(x0, cy, z0, cx, ry, z0, x1, cy, z0, c)
+            tri(x0, cy, z1, x1, cy, z1, cx, ry, z1, c)
+            quad(x0, cy, z0, x1, cy, z0, x1, cy, z1, x0, cy, z1, 0x3d3936)
+        }
+
+        val red = 0xf31331; val white = 0xf8faff; val dark = 0x192333
+        fun shell(x: Float, y: Float, z: Float, w: Float, h: Float, l: Float, c: Int, taper: Float = 0f) {
+            fun p(i: Int, j: Int) {
+                val a = i * PI / 18; val b = j * PI / 32; val radius = (sin(a) * (1 - taper * cos(a))).toFloat()
+                vertex(x + w * radius * cos(b).toFloat(), y + h * radius * sin(b).toFloat(), z + l * cos(a).toFloat(), c)
+            }
+            for (i in 0..17) for (j in 0..63) { p(i, j); p(i + 1, j); p(i, j + 1); p(i, j + 1); p(i + 1, j); p(i + 1, j + 1) }
+        }
+        fun foil(start: Float, end: Float, z: Float, chord: Float, y: Float, c: Int) {
+            for (side in listOf(-1f, 1f)) {
+                fun p(d: Float, j: Int) {
+                    val a = j * PI / 16; val f = 1f - .058f * d
+                    vertex(side * d, y + .034f * d + .105f * chord * f * sin(a).toFloat(), z + .055f * d + chord * f * cos(a).toFloat(), c)
                 }
-                for(j in 0..31){p(start,j);p(end,j);p(start,j+1);p(start,j+1);p(end,j);p(end,j+1)}
-                for(j in 0..31){p(end,j);p(end,j+1);p(end,0)}
+                for (j in 0..31) { p(start, j); p(end, j); p(start, j + 1); p(start, j + 1); p(end, j); p(end, j + 1) }
+                for (j in 0..31) { p(end, j); p(end, j + 1); p(end, 0) }
             }
         }
-        shell(0f,0f,.32f,.59f,.595f,3.89f,white,.53f)
-        shell(0f,.5f,-.81f,.512f,.56f,1.44f,0x142944,.24f)
-        shell(0f,.5f,-.72f,.53f,.58f,.05f,white)
-        shell(0f,.1f,2.54f,.235f,.34f,1.6f,red,.38f)
-        shell(0f,.71f,3.42f,.078f,1.06f,.57f,red)
-        foil(.32f,1.29f,-.52f,.92f,-.2f,red);foil(1.29f,5.05f,-.52f,.92f,-.2f,white);foil(5.05f,5.85f,-.52f,.92f,-.2f,red)
-        foil(.08f,2.54f,3.04f,.47f,.11f,red)
-        for(side in listOf(-1f,1f)){
-            shell(side*1.32f,-.63f,-.33f,.052f,.56f,.07f,0xbfc5cb)
-            shell(side*1.32f,-1.14f,-.33f,.116f,.29f,.29f,dark)
-            shell(side*1.32f,-1.14f,-.33f,.126f,.13f,.13f,0xa8b0bd)
-            shell(side*.51f,.02f,-.6f,.13f,.065f,1.98f,red)
+
+        // Detailed aircraft body.
+        shell(0f, 0f, .32f, .59f, .595f, 3.89f, white, .53f)
+        shell(0f, .5f, -.72f, .53f, .58f, .05f, white)
+        shell(0f, .1f, 2.54f, .235f, .34f, 1.6f, red, .38f)
+        shell(0f, .71f, 3.42f, .078f, 1.06f, .57f, red)
+        shell(0f, 0f, -3.28f, .41f, .41f, .18f, 0x2a3038)
+        foil(.32f, 1.29f, -.52f, .92f, -.2f, red)
+        foil(1.29f, 5.05f, -.52f, .92f, -.2f, white)
+        foil(5.05f, 5.85f, -.52f, .92f, -.2f, red)
+        foil(.08f, 2.54f, 3.04f, .47f, .11f, red)
+        for (side in listOf(-1f, 1f)) {
+            shell(side * 1.32f, -.63f, -.33f, .052f, .56f, .07f, 0xbfc5cb)
+            shell(side * 1.32f, -1.14f, -.33f, .116f, .29f, .29f, dark)
+            shell(side * 1.32f, -1.14f, -.33f, .126f, .13f, .13f, 0xa8b0bd)
+            shell(side * .51f, .02f, -.6f, .13f, .065f, 1.98f, red)
+            shell(side * .38f, -.32f, -2.9f, .055f, .055f, .24f, 0x484b50)
         }
-        shell(0f,-.33f,3.45f,.07f,.17f,.17f,dark)
-        shell(0f,0f,-3.45f,.26f,.26f,.39f,red);upload(1)
-        shell(0f,0f,0f,.087f,1.48f,.04f,dark);upload(2)
-        foil(3.12f,5.04f,.07f,.14f,-.19f,white);upload(3)
-        foil(.2f,2.4f,.07f,.12f,.13f,red);upload(4)
-        // One low-poly pine mesh, with roots and scale supplied per instance.
-        fun cone(base:Float,radius:Float,height:Float,c:Int){
-            for(j in 0..5){
-                fun rim(k:Int){val a=k*2*PI/6;vertex(radius*cos(a).toFloat(),base,radius*sin(a).toFloat(),c)}
-                rim(j);rim(j+1);vertex(0f,base+height,0f,c)
+        box(0f, 1.01f, .95f, .016f, .17f, .016f, dark)
+        shell(0f, -.33f, 3.45f, .07f, .17f, .17f, dark)
+        shell(0f, 0f, -3.45f, .26f, .26f, .39f, red); upload(1)
+
+        // Separate transparent canopy shell.
+        shell(0f, .5f, -.81f, .512f, .56f, 1.44f, 0x24465a, .24f); upload(12)
+
+        // Cockpit interior visible through the canopy and from the cockpit camera.
+        box(0f, .30f, -.55f, .40f, .10f, 1.10f, 0x171e27)
+        box(0f, .74f, -1.52f, .42f, .19f, .15f, 0x111820)
+        box(0f, .94f, -1.44f, .43f, .045f, .21f, 0x0a0f15)
+        box(-.26f, .78f, -1.345f, .095f, .06f, .025f, 0x2bd9c0)
+        box(0f, .79f, -1.34f, .11f, .07f, .025f, 0x1e6c82)
+        box(.26f, .78f, -1.345f, .095f, .06f, .025f, 0xf0a23a)
+        box(0f, .50f, -1.02f, .032f, .17f, .032f, 0x202832)
+        box(0f, .64f, -1.02f, .21f, .034f, .034f, 0x252e3a)
+        box(-.35f, .47f, -.62f, .055f, .085f, .55f, 0x1d242d)
+        box(.35f, .47f, -.62f, .055f, .085f, .55f, 0x1d242d)
+        box(0f, .43f, .16f, .24f, .11f, .24f, 0x3a2a24)
+        box(0f, .76f, .34f, .24f, .34f, .075f, 0x3a2a24)
+        box(-.43f, .66f, -1.30f, .022f, .11f, .04f, 0x1a222c)
+        box(.43f, .66f, -1.30f, .022f, .11f, .04f, 0x1a222c); upload(13)
+
+        // Navigation, beacon and landing lights.
+        shell(-5.87f, -.06f, -.47f, .045f, .045f, .045f, 0xff3b3b)
+        shell(5.87f, -.06f, -.47f, .045f, .045f, .045f, 0x36ff84)
+        shell(0f, 1.81f, 3.42f, .045f, .045f, .045f, 0xff4a4a)
+        shell(0f, -.23f, -3.72f, .052f, .052f, .052f, 0xfff2cc); upload(14)
+
+        shell(0f, 0f, 0f, .087f, 1.48f, .04f, dark); upload(2)
+        foil(3.12f, 5.04f, .07f, .14f, -.19f, white); upload(3)
+        foil(.2f, 2.4f, .07f, .12f, .13f, red); upload(4)
+
+        // Layered conifer mesh, instanced with scale and wind sway.
+        fun cone(base: Float, radius: Float, height: Float, c: Int) {
+            for (j in 0..5) {
+                fun rim(k: Int) {
+                    val a = k * 2 * PI / 6
+                    vertex(radius * cos(a).toFloat(), base, radius * sin(a).toFloat(), c)
+                }
+                rim(j); rim(j + 1); vertex(0f, base + height, 0f, c)
             }
         }
-        cone(-.06f,.04f,.55f,0x583920)
-        for(i in 0..2)cone(.10f+i*.16f,.22f-i*.05f,.46f-i*.04f,if(i%2==0)0x214920 else 0x305b2a)
+        cone(-.07f, .042f, .56f, 0x4a3322)
+        val leafCols = intArrayOf(0x173718, 0x1f4621, 0x285326, 0x315d2b)
+        for (i in 0..3) cone(.08f + i * .135f, .24f - i * .05f, .44f - i * .035f, leafCols[i])
         upload(5)
-        shell(0f,0f,0f,4000f,4000f,4000f,white);upload(6)
-        val random=java.util.Random(37)
-        repeat(80000){
-            val x=random.nextFloat()*3000-1500;val z=random.nextFloat()*12288-6144
-            val h=Valley.ground(x.toDouble(),z.toDouble()).toFloat()
-            if(h in 3f..440f && abs(Valley.ground(x+4.0,z.toDouble())-h)<3.4)data.put(x).put(h).put(z).put(8+random.nextFloat()*19)
+        shell(0f, 0f, 0f, 4000f, 4000f, 4000f, white); upload(6)
+
+        // Tour beacon torus in the local XY plane.
+        fun ringPoint(i: Int, j: Int) {
+            val u = i * 2 * PI / 40
+            val v = j * 2 * PI / 6
+            val rr = 1f + .06f * cos(v).toFloat()
+            vertex(rr * cos(u).toFloat(), rr * sin(u).toFloat(), .06f * sin(v).toFloat(), 0xffffff)
         }
-        trees=data.position()/4;upload(8)
-        fun fall(zSite:Float,side:Float){
-            var shore=0f
-            for(i in 1..700){val tx=side*i*6f;if(Valley.ground(tx.toDouble(),zSite.toDouble())>0.0){shore=tx;break}}
-            if(shore==0f)return
-            var waterX=shore
-            for(i in 1..90){val tx=shore-side*i*2f;if(Valley.ground(tx.toDouble(),zSite.toDouble())<=0.0){waterX=tx;break}}
-            fun point(t:Float,across:Float):FloatArray{
-                val x=shore+side*170f*(1f-t)+(waterX-shore)*t
-                val z=zSite+(sin(t*4.2)*6.0).toFloat()
-                return floatArrayOf(x,Valley.ground(x.toDouble(),z.toDouble()).coerceAtLeast(0.0).toFloat()+1.2f,z+across*(4f+6f*t))
-            }
-            fun emit(p:FloatArray,across:Float,t:Float){
-                val uv=((across.coerceIn(0f,1f)*255).roundToInt() shl 16) or
-                    ((t.coerceIn(0f,1f)*255).roundToInt() shl 8) or 128
-                vertex(p[0],p[1],p[2],uv)
-            }
-            val rows=20
-            for(r in 0 until rows){
-                val t0=r/rows.toFloat();val t1=(r+1)/rows.toFloat()
-                val a=point(t0,0f);val b=point(t0,1f);val c=point(t1,0f);val d=point(t1,1f)
-                emit(a,0f,t0);emit(b,1f,t0);emit(c,0f,t1)
-                emit(c,0f,t1);emit(b,1f,t0);emit(d,1f,t1)
+        for (i in 0 until 40) for (j in 0 until 6) {
+            ringPoint(i, j); ringPoint(i + 1, j); ringPoint(i, j + 1)
+            ringPoint(i, j + 1); ringPoint(i + 1, j); ringPoint(i + 1, j + 1)
+        }
+        upload(11)
+
+        val random = java.util.Random(37)
+        repeat(80000) {
+            val x = random.nextFloat() * 3000 - 1500
+            val z = random.nextFloat() * 12288 - 6144
+            val h = Valley.ground(x.toDouble(), z.toDouble()).toFloat()
+            if (h in 3f..440f && abs(Valley.ground(x + 4.0, z.toDouble()) - h) < 3.4) {
+                data.put(x).put(h).put(z).put(8 + random.nextFloat() * 19)
             }
         }
-        fall(-900f,-1f);fall(1450f,1f);fall(-2600f,1f);upload(9)
-        last=0L
-    }
-    private fun ensureSceneTarget(w:Int,h:Int){
-        if(w==sceneW && h==sceneH)return
-        sceneW=w;sceneH=h
-        if(sceneFbo[0]==0){
-            glGenFramebuffers(1,sceneFbo,0);glGenTextures(1,sceneTex,0);glGenRenderbuffers(1,sceneDepth,0)
+        trees = data.position() / 4; upload(8)
+
+        fun fall(zSite: Float, side: Float) {
+            val shore = shoreX(zSite, side)
+            if (shore == 0f) return
+            var waterX = shore
+            for (i in 1..90) {
+                val tx = shore - side * i * 2f
+                if (Valley.ground(tx.toDouble(), zSite.toDouble()) <= 0.0) { waterX = tx; break }
+            }
+            fun point(t: Float, across: Float): FloatArray {
+                val x = shore + side * 170f * (1f - t) + (waterX - shore) * t
+                val z = zSite + (sin(t * 4.2) * 6.0).toFloat()
+                return floatArrayOf(x, Valley.ground(x.toDouble(), z.toDouble()).coerceAtLeast(0.0).toFloat() + 1.2f, z + across * (4f + 6f * t))
+            }
+            fun emit(p: FloatArray, across: Float, t: Float) {
+                val uv = ((across.coerceIn(0f, 1f) * 255).roundToInt() shl 16) or
+                    ((t.coerceIn(0f, 1f) * 255).roundToInt() shl 8) or 128
+                vertex(p[0], p[1], p[2], uv)
+            }
+            val rows = 24
+            for (r in 0 until rows) {
+                val t0 = r / rows.toFloat(); val t1 = (r + 1) / rows.toFloat()
+                val a = point(t0, 0f); val b = point(t0, 1f); val c = point(t1, 0f); val d = point(t1, 1f)
+                emit(a, 0f, t0); emit(b, 1f, t0); emit(c, 0f, t1)
+                emit(c, 0f, t1); emit(b, 1f, t0); emit(d, 1f, t1)
+            }
         }
-        glBindTexture(GL_TEXTURE_2D,sceneTex[0])
-        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,null)
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR)
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR)
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE)
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE)
-        glBindRenderbuffer(GL_RENDERBUFFER,sceneDepth[0])
-        glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,w,h)
-        glBindFramebuffer(GL_FRAMEBUFFER,sceneFbo[0])
-        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,sceneTex[0],0)
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,sceneDepth[0])
-        glDrawBuffers(1,intArrayOf(GL_COLOR_ATTACHMENT0),0)
-        glBindFramebuffer(GL_FRAMEBUFFER,0)
+        fall(-900f, -1f); fall(1450f, 1f); fall(-2600f, 1f); upload(9)
+
+        // Lakeside alpine settlement.
+        val buildRnd = java.util.Random(81)
+        for (index in 0 until 18) {
+            val z = -850f + index * 105f + buildRnd.nextFloat() * 35f
+            val side = 1f
+            val shore = shoreX(z, side)
+            if (shore == 0f) continue
+            val x = shore + side * (48f + buildRnd.nextFloat() * 62f)
+            val g = Valley.ground(x.toDouble(), z.toDouble()).toFloat()
+            if (g < 2f || g > 115f) continue
+            val steep = abs(Valley.ground((x + 8).toDouble(), z.toDouble()).toFloat() - g) +
+                abs(Valley.ground(x.toDouble(), (z + 8).toDouble()).toFloat() - g)
+            if (steep > 11f) continue
+            val hx = 4.2f + buildRnd.nextFloat() * 2.2f
+            val hz = 3.8f + buildRnd.nextFloat() * 2.4f
+            val wallHeight = 3.8f + buildRnd.nextFloat() * 3.2f
+            box(x, g + 1f, z, hx + 1f, 3.2f, hz + 1f, 0x575b61)
+            val base = g + 2.5f
+            val wall = if (buildRnd.nextBoolean()) 0xd9d2c4 else 0x9a7b5e
+            box(x, base + wallHeight * .5f, z, hx, wallHeight * .5f, hz, wall)
+            roof(x, base + wallHeight, z, hx + 1.1f, hz + 1.1f, 2.2f + buildRnd.nextFloat() * 1.6f, if (buildRnd.nextBoolean()) 0x5a2d25 else 0x3d3a38)
+            box(x + hx * .45f, base + wallHeight + 1.4f, z + hz * .3f, .35f, 1.4f, .35f, 0x6b6661)
+            val win = 0xffcf74
+            for (wy in 0..1) {
+                val wyPos = base + 1.6f + wy * 2.2f
+                if (wyPos < base + wallHeight - .7f) {
+                    for (wx in listOf(-hx * .5f, hx * .5f)) {
+                        box(x + wx, wyPos, z + hz + .03f, .48f, .58f, .03f, win)
+                        box(x + wx, wyPos, z - hz - .03f, .48f, .58f, .03f, win)
+                    }
+                    for (wz in listOf(-hz * .5f, hz * .5f)) {
+                        box(x + hx + .03f, wyPos, z + wz, .03f, .58f, .48f, win)
+                        box(x - hx - .03f, wyPos, z + wz, .03f, .58f, .48f, win)
+                    }
+                }
+            }
+            box(x - hx * .35f, base + 1.15f, z + hz + .035f, .55f, 1.1f, .035f, 0x4a3024)
+        }
+        val churchZ = -160f
+        val churchShore = shoreX(churchZ, 1f)
+        if (churchShore != 0f) {
+            val cx = churchShore + 95f
+            val cg = Valley.ground(cx.toDouble(), churchZ.toDouble()).toFloat()
+            if (cg > 2f) {
+                val base = cg + 2f
+                box(cx, cg + .5f, churchZ, 8f, 3.5f, 9.5f, 0x5b5f66)
+                box(cx, base + 4.5f, churchZ, 6.8f, 4.5f, 8.2f, 0xe3ddd0)
+                roof(cx, base + 9f, churchZ, 7.6f, 9f, 4f, 0x34363b)
+                box(cx - 5.5f, base + 8f, churchZ, 2.5f, 8f, 2.5f, 0xe3ddd0)
+                roof(cx - 5.5f, base + 16f, churchZ, 3f, 3f, 8f, 0x2c3035)
+                box(cx - 5.5f, base + 24.3f, churchZ, .18f, 1.2f, .18f, 0xd8c28a)
+                box(cx - 5.5f, base + 24.7f, churchZ, .7f, .16f, .16f, 0xd8c28a)
+            }
+        }
+        upload(15)
+
+        // Shore boulders.
+        fun rockMesh(cx: Float, cy: Float, cz: Float, rx: Float, ry: Float, rz: Float, c: Int) {
+            fun p(i: Int, j: Int): FloatArray {
+                val a = i * PI / 6; val b = j * 2 * PI / 10
+                val bump = (.78 + .2 * sin(i * 2.3 + j * 1.7) + .12 * sin(j * 3.1 + i)).toFloat()
+                return floatArrayOf(
+                    cx + rx * sin(a).toFloat() * cos(b).toFloat() * bump,
+                    cy + ry * sin(a).toFloat() * sin(b).toFloat() * bump,
+                    cz + rz * cos(a).toFloat() * bump
+                )
+            }
+            for (i in 0 until 6) for (j in 0 until 10) {
+                val A = p(i, j); val B = p(i + 1, j); val C = p(i, j + 1); val D = p(i + 1, j + 1)
+                tri(A[0], A[1], A[2], B[0], B[1], B[2], C[0], C[1], C[2], c)
+                tri(B[0], B[1], B[2], D[0], D[1], D[2], C[0], C[1], C[2], c)
+            }
+        }
+        val rockRnd = java.util.Random(53)
+        for (k in 0 until 46) {
+            val z = -5200f + rockRnd.nextFloat() * 10400f
+            val side = if (rockRnd.nextBoolean()) 1f else -1f
+            val shore = shoreX(z, side)
+            if (shore == 0f) continue
+            val x = shore + side * ((rockRnd.nextFloat() * 2f - 1f) * 34f)
+            val g = Valley.ground(x.toDouble(), z.toDouble()).toFloat()
+            val rad = 3f + rockRnd.nextFloat() * 7f
+            rockMesh(x, max(0f, g) + rockRnd.nextFloat() * 4f - 1f, z, rad,
+                rad * (.6f + rockRnd.nextFloat() * .6f), rad * (.8f + rockRnd.nextFloat() * .4f),
+                if (rockRnd.nextBoolean()) 0x65635f else 0x78746c)
+        }
+        upload(16)
+        last = 0L
     }
 
-    override fun onSurfaceChanged(gl:GL10?,width:Int,height:Int){
-        surfaceW=width;surfaceH=height
-        glViewport(0,0,width,height);Matrix.perspectiveM(projection,0,47f,width.toFloat()/height.coerceAtLeast(1),.5f,5900f)
-        glUseProgram(program);glUniform1i(shadowMap,0);glUniform1f(texel,1f/shadowSize)
-    }
-    private fun draw(i:Int){
-        glBindBuffer(GL_ARRAY_BUFFER,buffers[i]);glUniformMatrix4fv(transform,1,false,model,0);glUniform1i(kind,i)
-        for(k in 0..1){glEnableVertexAttribArray(k);glVertexAttribPointer(k,3,GL_FLOAT,false,24,k*12)}
-        if(i==5){
-            glBindBuffer(GL_ARRAY_BUFFER,buffers[8]);glEnableVertexAttribArray(2);glVertexAttribPointer(2,4,GL_FLOAT,false,16,0);glVertexAttribDivisor(2,1)
-            glDrawArraysInstanced(GL_TRIANGLES,0,counts[i],(trees*quality).toInt());glDisableVertexAttribArray(2)
-        }else glDrawArrays(GL_TRIANGLES,0,counts[i])
-    }
-    private fun vapor(f:Flight){
-        if(plane[15]!=0f && time-emitted>.034f && f.state.isEmpty()){
-            val a=wake[head];head=(head+1)%wake.size;emitted=time
-            for(k in 0..2){a[k]=plane[12+k]-5.85f*plane[k];a[k+3]=plane[12+k]+5.85f*plane[k]}
-            a[6]=time
-            wakeCount=min(wakeCount+1,wake.size)
+    private fun ensureSceneTarget(w: Int, h: Int) {
+        if (w == sceneW && h == sceneH) return
+        sceneW = w; sceneH = h
+        if (sceneFbo[0] == 0) {
+            glGenFramebuffers(1, sceneFbo, 0); glGenTextures(1, sceneTex, 0); glGenRenderbuffers(1, sceneDepth, 0)
         }
-        val strength=((f.speed-39)/30).coerceIn(0.0,1.0)*(1-f.y/1700).coerceIn(0.0,1.0)*(.56+abs(f.bank)*.4)
+        glBindTexture(GL_TEXTURE_2D, sceneTex[0])
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, null)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        glBindRenderbuffer(GL_RENDERBUFFER, sceneDepth[0])
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h)
+        glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo[0])
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sceneTex[0], 0)
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, sceneDepth[0])
+        glDrawBuffers(1, intArrayOf(GL_COLOR_ATTACHMENT0), 0)
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        surfaceW = width; surfaceH = height
+        glViewport(0, 0, width, height)
+        Matrix.perspectiveM(projection, 0, 47f, width.toFloat() / height.coerceAtLeast(1), .5f, 5900f)
+        glUseProgram(program); glUniform1i(shadowMap, 0); glUniform1i(detailMap, 1); glUniform1f(texel, 1f / shadowSize)
+    }
+
+    private fun draw(i: Int) {
+        glBindBuffer(GL_ARRAY_BUFFER, buffers[i]); glUniformMatrix4fv(transform, 1, false, model, 0); glUniform1i(kind, i)
+        for (k in 0..1) { glEnableVertexAttribArray(k); glVertexAttribPointer(k, 3, GL_FLOAT, false, 24, k * 12) }
+        if (i == 5) {
+            glBindBuffer(GL_ARRAY_BUFFER, buffers[8]); glEnableVertexAttribArray(2)
+            glVertexAttribPointer(2, 4, GL_FLOAT, false, 16, 0); glVertexAttribDivisor(2, 1)
+            glDrawArraysInstanced(GL_TRIANGLES, 0, counts[i], (trees * quality).toInt()); glDisableVertexAttribArray(2)
+        } else glDrawArrays(GL_TRIANGLES, 0, counts[i])
+    }
+
+    private fun vapor(f: Flight) {
+        if (plane[15] != 0f && time - emitted > .034f && f.state.isEmpty()) {
+            val a = wake[head]; head = (head + 1) % wake.size; emitted = time
+            for (k in 0..2) {
+                a[k] = plane[12 + k] - 5.85f * plane[k]
+                a[k + 3] = plane[12 + k] + 5.85f * plane[k]
+            }
+            a[6] = time
+            wakeCount = min(wakeCount + 1, wake.size)
+        }
+        val strength = ((f.speed - 39) / 30).coerceIn(0.0, 1.0) *
+            (1 - f.y / 1700).coerceIn(0.0, 1.0) * (.56 + abs(f.bank) * .4)
         trail.clear()
-        for(s in 0 until wakeCount-1){
-            val a=wake[(head-wakeCount+s+wake.size*2)%wake.size]
-            val b=wake[(head-wakeCount+s+1+wake.size*2)%wake.size]
-            if(a[6]<=0 || b[6]<=0 || time-a[6]>2.6f)continue
-            for(k in 0..3 step 3){
-                fun p(v:FloatArray,side:Float){
-                    val age=time-v[6];val w=side*(.06f+age*.52f)
-                    trail.put(v[k]+w*view[0]).put(v[k+1]+w*view[4]-age*.38f).put(v[k+2]+w*view[8])
-                        .put((strength*(1-age/2.6)).toFloat()).put(if(side<0)0f else 1f).put(0f)
+        for (s in 0 until wakeCount - 1) {
+            val a = wake[(head - wakeCount + s + wake.size * 2) % wake.size]
+            val b = wake[(head - wakeCount + s + 1 + wake.size * 2) % wake.size]
+            if (a[6] <= 0 || b[6] <= 0 || time - a[6] > 2.6f) continue
+            for (k in 0..3 step 3) {
+                fun p(v: FloatArray, side: Float) {
+                    val age = time - v[6]; val w = side * (.06f + age * .52f)
+                    trail.put(v[k] + w * view[0]).put(v[k + 1] + w * view[4] - age * .38f).put(v[k + 2] + w * view[8])
+                        .put((strength * (1 - age / 2.6)).toFloat()).put(if (side < 0) 0f else 1f).put(0f)
                 }
-                p(a,-1f);p(b,-1f);p(a,1f);p(a,1f);p(b,-1f);p(b,1f)
+                p(a, -1f); p(b, -1f); p(a, 1f); p(a, 1f); p(b, -1f); p(b, 1f)
             }
         }
-        counts[7]=trail.position()/6;trail.flip();glBindBuffer(GL_ARRAY_BUFFER,buffers[7]);glBufferData(GL_ARRAY_BUFFER,trail.remaining()*4,trail,GL_STREAM_DRAW)
-        Matrix.setIdentityM(model,0);glEnable(GL_BLEND);glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);glDepthMask(false);draw(7);glDepthMask(true);glDisable(GL_BLEND)
+        counts[7] = trail.position() / 6; trail.flip(); glBindBuffer(GL_ARRAY_BUFFER, buffers[7])
+        glBufferData(GL_ARRAY_BUFFER, trail.remaining() * 4, trail, GL_STREAM_DRAW)
+        Matrix.setIdentityM(model, 0); glEnable(GL_BLEND)
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
+        glDepthMask(false); draw(7); glDepthMask(true); glDisable(GL_BLEND)
     }
-    override fun onDrawFrame(gl:GL10?){
-        val now=System.nanoTime();val f=flight;val previous=last;last=now
-        val dt=if(previous==0L||f.state.isNotEmpty())0.0 else ((now-previous)*1e-9).coerceIn(0.0,.1)
-        if(dt>0){
-            average+=(dt-average)*.045
-            if(++sample>=90){
-                sample=0
-                val step=when{
-                    thermal>=3 -> -.16f
-                    thermal>=2 -> -.08f
-                    average>.020 -> -.1f
-                    average<.0172 -> .05f
+
+    override fun onDrawFrame(gl: GL10?) {
+        val now = System.nanoTime(); val f = flight; val previous = last; last = now
+        val dt = if (previous == 0L || f.state.isNotEmpty()) 0.0 else ((now - previous) * 1e-9).coerceIn(0.0, .1)
+        if (dt > 0) {
+            average += (dt - average) * .045
+            if (++sample >= 90) {
+                sample = 0
+                val step = when {
+                    thermal >= 3 -> -.16f
+                    thermal >= 2 -> -.08f
+                    average > .020 -> -.1f
+                    average < .0172 -> .05f
                     else -> 0f
                 }
-                quality=(quality+step).coerceIn(.3f,1f)
+                quality = (quality + step).coerceIn(.3f, 1f)
             }
+            Weather.blend(weatherNow, weatherTarget, (1 - exp(-dt * 2.0)).toFloat())
         }
-        f.advance(dt);time+=dt.toFloat();spin=(spin+dt.toFloat()*(3900+11100*f.power.toFloat()))%360f
-        yaw+=(f.heading-yaw)*(1-exp(-7*dt));tilt+=(f.path-tilt)*(1-exp(-5*dt))
-        val x=f.x.toFloat();val y=f.y.toFloat();val z=f.z.toFloat()
-        val ex=x-17*sin(yaw).toFloat();val ez=z+17*cos(yaw).toFloat()
-        val shake=.022f*sin(time*64)*abs(f.power-.6).toFloat()
-        val ey=max(y+4.3f-15*sin(tilt).toFloat()+shake,max(0.0,Valley.ground(ex.toDouble(),ez.toDouble())).toFloat()+2)
-        Matrix.setLookAtM(view,0,ex,ey,ez,x,y+1.65f,z,0f,1f,0f);Matrix.multiplyMM(vp,0,projection,0,view,0)
-        Matrix.setIdentityM(plane,0);Matrix.translateM(plane,0,x,y,z)
-        Matrix.rotateM(plane,0,Math.toDegrees(-f.heading).toFloat(),0f,1f,0f)
-        Matrix.rotateM(plane,0,Math.toDegrees(f.path).toFloat(),1f,0f,0f)
-        Matrix.rotateM(plane,0,Math.toDegrees(-f.bank).toFloat(),0f,0f,1f)
-        val fx=sin(yaw).toFloat();val fz=-cos(yaw).toFloat()
-        val lx=ex+fx*420f;val ly=max(0f,y-60f);val lz=ez+fz*420f
-        Matrix.setLookAtM(lightView,0,lx+.329f*2800f,ly+.143f*2800f,lz-.9335f*2800f,lx,ly,lz,0f,1f,0f)
-        Matrix.orthoM(lightProj,0,-1050f,1050f,-1050f,1050f,1f,6000f)
-        Matrix.multiplyMM(lightVP,0,lightProj,0,lightView,0)
-        val renderScale=.55f+.45f*quality
-        ensureSceneTarget((surfaceW*renderScale).toInt().coerceAtLeast(1),(surfaceH*renderScale).toInt().coerceAtLeast(1))
-        val i0=floor((ex-6000)/12288+.5).toInt();val i1=floor((ex+6000)/12288+.5).toInt()
-        val j0=floor((ez-6000)/12288+.5).toInt();val j1=floor((ez+6000)/12288+.5).toInt()
-
-        if(shadowReady){
-            glBindFramebuffer(GL_FRAMEBUFFER,shadowFbo[0]);glViewport(0,0,shadowSize,shadowSize);glClear(GL_DEPTH_BUFFER_BIT)
-            glUseProgram(shadowProgram);glUniformMatrix4fv(sLightVP,1,false,lightVP,0)
-            fun shadowDraw(i:Int,instances:Int=0){
-                glBindBuffer(GL_ARRAY_BUFFER,buffers[i]);glUniformMatrix4fv(sModel,1,false,model,0);glUniform1i(sKind,i)
-                for(k in 0..1){glEnableVertexAttribArray(k);glVertexAttribPointer(k,3,GL_FLOAT,false,24,k*12)}
-                if(instances>0){
-                    glBindBuffer(GL_ARRAY_BUFFER,buffers[8]);glEnableVertexAttribArray(2);glVertexAttribPointer(2,4,GL_FLOAT,false,16,0);glVertexAttribDivisor(2,1)
-                    glDrawArraysInstanced(GL_TRIANGLES,0,counts[i],instances);glDisableVertexAttribArray(2)
-                }else glDrawArrays(GL_TRIANGLES,0,counts[i])
-            }
-            for(i in i0..i1)for(j in j0..j1){
-                if(abs(lx-i*12288f)<2400 && abs(lz-j*12288f)<2400){
-                    Matrix.setIdentityM(model,0);Matrix.translateM(model,0,i*12288f,0f,j*12288f);shadowDraw(0)
-                    if(abs(ex-i*12288f)<4300 && abs(ez-j*12288f)<9000)shadowDraw(5,(trees*quality*.6f).toInt())
+        f.advance(dt)
+        if (dt > 0) {
+            if (f.state.isNotEmpty() && f.state != "Paused") {
+                record(f.state)
+            } else if (f.state.isEmpty()) {
+                sessionSeconds += dt.toFloat()
+                sessionDistance += (f.speed * cos(f.path) * dt).toFloat()
+                sessionMaxAlt = max(sessionMaxAlt, f.y.toFloat())
+                sessionTopSpeed = max(sessionTopSpeed, f.speed.toFloat())
+                val hit = tour.update(f, dt.toFloat())
+                sessionRings = max(sessionRings, tour.current)
+                if (hit) ringFlash = 1f
+                if (tour.complete && f.state.isEmpty()) {
+                    tourBanner = true
+                    f.pause()
+                    record("Paused")
                 }
             }
-            plane.copyInto(model);shadowDraw(1)
+            ringFlash *= exp(-dt * 3.5).toFloat()
         }
-        glBindFramebuffer(GL_FRAMEBUFFER,sceneFbo[0]);glViewport(0,0,sceneW,sceneH)
-        glUseProgram(program);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,shadowTex[0])
-        glUniform1i(shadowMap,0);glUniform1i(shadows,if(shadowReady)1 else 0);glUniform1f(texel,1f/shadowSize);glUniformMatrix4fv(uLightVP,1,false,lightVP,0)
-        glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT);glUniformMatrix4fv(camera,1,false,vp,0);glUniform3f(eye,ex,ey,ez)
-        glUniform1f(clock,time);glUniform1f(detail,quality)
-        glUniform3f(velocity,(sin(f.heading)*f.speed).toFloat(),(sin(f.path)*f.speed).toFloat(),(-cos(f.heading)*f.speed).toFloat())
-        Matrix.setIdentityM(model,0);Matrix.translateM(model,0,ex,ey,ez);glDepthMask(false);draw(6);glDepthMask(true)
-        for(i in i0..i1)for(j in j0..j1){
-            Matrix.setIdentityM(model,0);Matrix.translateM(model,0,i*12288f,0f,j*12288f);draw(0)
+        time += dt.toFloat()
+        spin = (spin + dt.toFloat() * (3900 + 11100 * f.power.toFloat())) % 360f
+        yaw += (f.heading - yaw) * (1 - exp(-7 * dt)); tilt += (f.path - tilt) * (1 - exp(-5 * dt))
+        val x = f.x.toFloat(); val y = f.y.toFloat(); val z = f.z.toFloat()
+        Matrix.setIdentityM(plane, 0); Matrix.translateM(plane, 0, x, y, z)
+        Matrix.rotateM(plane, 0, Math.toDegrees(-f.heading).toFloat(), 0f, 1f, 0f)
+        Matrix.rotateM(plane, 0, Math.toDegrees(f.path).toFloat(), 1f, 0f, 0f)
+        Matrix.rotateM(plane, 0, Math.toDegrees(-f.bank).toFloat(), 0f, 0f, 1f)
+
+        val shake = .022f * sin(time * 64) * abs(f.power - .6).toFloat()
+        val chaseX = x - 17 * sin(yaw).toFloat()
+        val chaseZ = z + 17 * cos(yaw).toFloat()
+        val chaseY = max(y + 4.3f - 15 * sin(tilt).toFloat() + shake,
+            max(0.0, Valley.ground(chaseX.toDouble(), chaseZ.toDouble())).toFloat() + 2f)
+        val chaseTargetX = x; val chaseTargetY = y + 1.65f; val chaseTargetZ = z
+        Matrix.multiplyMV(cockpitEye, 0, plane, 0, localEye, 0)
+        Matrix.multiplyMV(cockpitTarget, 0, plane, 0, localTarget, 0)
+        Matrix.multiplyMV(cockpitUp, 0, plane, 0, localUp, 0)
+        val ul = sqrt(cockpitUp[0] * cockpitUp[0] + cockpitUp[1] * cockpitUp[1] + cockpitUp[2] * cockpitUp[2]).coerceAtLeast(.0001f)
+        cockpitUp[0] /= ul; cockpitUp[1] /= ul; cockpitUp[2] /= ul
+        cameraBlend += ((if (cockpit) 1f else 0f) - cameraBlend) * (1 - exp(-8 * dt)).toFloat()
+        val bl = cameraBlend.coerceIn(0f, 1f)
+        camEye[0] = chaseX * (1 - bl) + cockpitEye[0] * bl
+        camEye[1] = chaseY * (1 - bl) + cockpitEye[1] * bl
+        camEye[2] = chaseZ * (1 - bl) + cockpitEye[2] * bl
+        camTarget[0] = chaseTargetX * (1 - bl) + cockpitTarget[0] * bl
+        camTarget[1] = chaseTargetY * (1 - bl) + cockpitTarget[1] * bl
+        camTarget[2] = chaseTargetZ * (1 - bl) + cockpitTarget[2] * bl
+        camUp[0] = cockpitUp[0] * bl
+        camUp[1] = (1 - bl) + cockpitUp[1] * bl
+        camUp[2] = cockpitUp[2] * bl
+        val upl = sqrt(camUp[0] * camUp[0] + camUp[1] * camUp[1] + camUp[2] * camUp[2]).coerceAtLeast(.0001f)
+        camUp[0] /= upl; camUp[1] /= upl; camUp[2] /= upl
+        Matrix.setLookAtM(view, 0, camEye[0], camEye[1], camEye[2], camTarget[0], camTarget[1], camTarget[2], camUp[0], camUp[1], camUp[2])
+        Matrix.multiplyMM(vp, 0, projection, 0, view, 0)
+        val ex = camEye[0]; val ey = camEye[1]; val ez = camEye[2]
+
+        val sunX = weatherNow[Weather.SUN]; val sunY = weatherNow[Weather.SUN + 1]; val sunZ = weatherNow[Weather.SUN + 2]
+        val fx = sin(yaw).toFloat(); val fz = -cos(yaw).toFloat()
+        val lx = ex + fx * 420f; val ly = max(0f, y - 60f); val lz = ez + fz * 420f
+        Matrix.setLookAtM(lightView, 0, lx + sunX * 2800f, ly + sunY * 2800f, lz + sunZ * 2800f, lx, ly, lz, 0f, 1f, 0f)
+        Matrix.orthoM(lightProj, 0, -1050f, 1050f, -1050f, 1050f, 1f, 6000f)
+        Matrix.multiplyMM(lightVP, 0, lightProj, 0, lightView, 0)
+        val renderScale = .55f + .45f * quality
+        ensureSceneTarget((surfaceW * renderScale).toInt().coerceAtLeast(1), (surfaceH * renderScale).toInt().coerceAtLeast(1))
+        val i0 = floor((ex - 6000) / 12288 + .5).toInt(); val i1 = floor((ex + 6000) / 12288 + .5).toInt()
+        val j0 = floor((ez - 6000) / 12288 + .5).toInt(); val j1 = floor((ez + 6000) / 12288 + .5).toInt()
+
+        if (shadowReady) {
+            glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo[0]); glViewport(0, 0, shadowSize, shadowSize); glClear(GL_DEPTH_BUFFER_BIT)
+            glUseProgram(shadowProgram); glUniformMatrix4fv(sLightVP, 1, false, lightVP, 0)
+            fun shadowDraw(i: Int, instances: Int = 0) {
+                glBindBuffer(GL_ARRAY_BUFFER, buffers[i]); glUniformMatrix4fv(sModel, 1, false, model, 0); glUniform1i(sKind, i)
+                for (k in 0..1) { glEnableVertexAttribArray(k); glVertexAttribPointer(k, 3, GL_FLOAT, false, 24, k * 12) }
+                if (instances > 0) {
+                    glBindBuffer(GL_ARRAY_BUFFER, buffers[8]); glEnableVertexAttribArray(2)
+                    glVertexAttribPointer(2, 4, GL_FLOAT, false, 16, 0); glVertexAttribDivisor(2, 1)
+                    glDrawArraysInstanced(GL_TRIANGLES, 0, counts[i], instances); glDisableVertexAttribArray(2)
+                } else glDrawArrays(GL_TRIANGLES, 0, counts[i])
+            }
+            for (i in i0..i1) for (j in j0..j1) {
+                if (abs(lx - i * 12288f) < 2400 && abs(lz - j * 12288f) < 2400) {
+                    Matrix.setIdentityM(model, 0); Matrix.translateM(model, 0, i * 12288f, 0f, j * 12288f)
+                    shadowDraw(0)
+                    shadowDraw(15); shadowDraw(16)
+                    if (abs(ex - i * 12288f) < 4300 && abs(ez - j * 12288f) < 9000) shadowDraw(5, (trees * quality * .45f).toInt())
+                }
+            }
+            plane.copyInto(model); shadowDraw(1)
         }
-        glEnable(GL_BLEND);glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA)
-        for(i in i0..i1)for(j in j0..j1){
-            Matrix.setIdentityM(model,0);Matrix.translateM(model,0,i*12288f,0f,j*12288f);draw(10)
+
+        glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo[0]); glViewport(0, 0, sceneW, sceneH)
+        glUseProgram(program); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, shadowTex[0])
+        glUniform1i(shadowMap, 0); glUniform1i(detailMap, 1); glUniform1i(shadows, if (shadowReady) 1 else 0)
+        glUniform1f(texel, 1f / shadowSize); glUniformMatrix4fv(uLightVP, 1, false, lightVP, 0)
+        val w = weatherNow
+        glUniform3f(uSun, w[0], w[1], w[2]); glUniform3f(uLightColor, w[3], w[4], w[5]); glUniform3f(uGlowColor, w[6], w[7], w[8])
+        glUniform1f(uSunPower, w[9]); glUniform3f(uSkyLow, w[10], w[11], w[12]); glUniform3f(uSkyHigh, w[13], w[14], w[15])
+        glUniform1f(uAmbient, w[16]); glUniform1f(uFog, w[17]); glUniform1f(uCloud, w[18]); glUniform1f(uWaves, w[19])
+        glUniform3f(uWater, w[20], w[21], w[22]); glUniform3f(uFogTint, w[23], w[24], w[25])
+        glUniform2f(uResolution, sceneW.toFloat(), sceneH.toFloat())
+        glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
+        glUniformMatrix4fv(camera, 1, false, vp, 0); glUniform3f(eye, ex, ey, ez)
+        glUniform1f(clock, time); glUniform1f(detail, quality)
+        glUniform3f(velocity, (sin(f.heading) * f.speed).toFloat(), (sin(f.path) * f.speed).toFloat(), (-cos(f.heading) * f.speed).toFloat())
+
+        Matrix.setIdentityM(model, 0); Matrix.translateM(model, 0, ex, ey, ez); glDepthMask(false); draw(6); glDepthMask(true)
+        for (i in i0..i1) for (j in j0..j1) {
+            Matrix.setIdentityM(model, 0); Matrix.translateM(model, 0, i * 12288f, 0f, j * 12288f); draw(0)
+        }
+        glEnable(GL_BLEND); glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
+        for (i in i0..i1) for (j in j0..j1) {
+            Matrix.setIdentityM(model, 0); Matrix.translateM(model, 0, i * 12288f, 0f, j * 12288f); draw(10)
         }
         glDisable(GL_BLEND)
-        for(i in i0..i1)for(j in j0..j1){
-            if(abs(ex-i*12288f)<4300 && abs(ez-j*12288f)<9000){
-                Matrix.setIdentityM(model,0);Matrix.translateM(model,0,i*12288f,0f,j*12288f);draw(5)
+        for (i in i0..i1) for (j in j0..j1) {
+            if (abs(ex - i * 12288f) < 6500 && abs(ez - j * 12288f) < 6500) {
+                Matrix.setIdentityM(model, 0); Matrix.translateM(model, 0, i * 12288f, 0f, j * 12288f); draw(16)
+                draw(15)
+                if (abs(ex - i * 12288f) < 4300 && abs(ez - j * 12288f) < 9000) draw(5)
             }
         }
-        glEnable(GL_BLEND);glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);glDepthMask(false)
-        for(i in i0..i1)for(j in j0..j1){
-            if(abs(ex-i*12288f)<6500 && abs(ez-j*12288f)<6500){
-                Matrix.setIdentityM(model,0);Matrix.translateM(model,0,i*12288f,0f,j*12288f);draw(9)
+        if (!tour.complete) {
+            val cp = tour.points[tour.current]
+            val cpx = cp.x.toFloat(); val cpy = cp.y.toFloat(); val cpz = cp.z.toFloat()
+            val ang = Math.toDegrees(atan2((ex - cpx).toDouble(), (ez - cpz).toDouble())).toFloat()
+            Matrix.setIdentityM(model, 0); Matrix.translateM(model, 0, cpx, cpy, cpz)
+            Matrix.rotateM(model, 0, ang, 0f, 1f, 0f)
+            Matrix.scaleM(model, 0, cp.radius.toFloat(), cp.radius.toFloat(), cp.radius.toFloat())
+            glUniform1f(uPulse, ringFlash)
+            draw(11)
+        }
+        glEnable(GL_BLEND); glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(false)
+        for (i in i0..i1) for (j in j0..j1) {
+            if (abs(ex - i * 12288f) < 6500 && abs(ez - j * 12288f) < 6500) {
+                Matrix.setIdentityM(model, 0); Matrix.translateM(model, 0, i * 12288f, 0f, j * 12288f); draw(9)
             }
         }
-        glDepthMask(true);glDisable(GL_BLEND)
-        plane.copyInto(model);draw(1)
-        Matrix.translateM(model,0,0f,0f,-3.68f);Matrix.rotateM(model,0,spin,0f,0f,1f);draw(2)
-        plane.copyInto(model);Matrix.translateM(model,0,0f,0f,.23f);Matrix.rotateM(model,0,(-18*f.roll).toFloat(),1f,0f,0f);draw(3)
-        plane.copyInto(model);Matrix.translateM(model,0,0f,0f,3.41f);Matrix.rotateM(model,0,(-20*f.pitch).toFloat(),1f,0f,0f);draw(4)
+        glDepthMask(true); glDisable(GL_BLEND)
+
+        plane.copyInto(model); draw(1)
+        plane.copyInto(model); draw(13)
+        plane.copyInto(model); Matrix.translateM(model, 0, 0f, 0f, -3.68f); Matrix.rotateM(model, 0, spin, 0f, 0f, 1f); draw(2)
+        plane.copyInto(model); Matrix.translateM(model, 0, 0f, 0f, .23f); Matrix.rotateM(model, 0, (-18 * f.roll).toFloat(), 1f, 0f, 0f); draw(3)
+        plane.copyInto(model); Matrix.translateM(model, 0, 0f, 0f, 3.41f); Matrix.rotateM(model, 0, (-20 * f.pitch).toFloat(), 1f, 0f, 0f); draw(4)
+        plane.copyInto(model); draw(14)
+        plane.copyInto(model)
+        glEnable(GL_BLEND); glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
+        glDepthMask(false); draw(12); glDepthMask(true); glDisable(GL_BLEND)
         vapor(f)
-        glBindFramebuffer(GL_READ_FRAMEBUFFER,sceneFbo[0]);glReadBuffer(GL_COLOR_ATTACHMENT0)
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0)
-        glBlitFramebuffer(0,0,sceneW,sceneH,0,0,surfaceW,surfaceH,GL_COLOR_BUFFER_BIT,GL_LINEAR)
-        glBindFramebuffer(GL_FRAMEBUFFER,0)
-        info=Info((f.speed*3.6).roundToInt(),y.roundToInt().coerceAtLeast(0),f.power.toFloat(),f.state,f.z)
+
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, sceneFbo[0]); glReadBuffer(GL_COLOR_ATTACHMENT0)
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0)
+        glBlitFramebuffer(0, 0, sceneW, sceneH, 0, 0, surfaceW, surfaceH, GL_COLOR_BUFFER_BIT, GL_LINEAR)
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        val ringPoint = tour.points[tour.current.coerceAtMost(tour.points.size - 1)]
+        info = Info(
+            speed = (f.speed * 3.6).roundToInt(), alt = y.roundToInt().coerceAtLeast(0),
+            power = f.power.toFloat(), state = f.state, z = f.z,
+            ring = tour.current, rings = Tour.COUNT, tourTime = tour.elapsed,
+            tourComplete = tour.complete, tourBanner = tourBanner,
+            stalled = f.stalled, ringPulse = tour.pulseCount,
+            x = f.x, y = f.y, heading = f.heading.toFloat(),
+            ringX = ringPoint.x.toFloat(), ringY = ringPoint.y.toFloat(), ringZ = ringPoint.z.toFloat()
+        )
     }
 }

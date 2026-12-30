@@ -1,6 +1,6 @@
 # Alpine Flight
 
-Native Android OpenGL ES 3 flight simulator: a red-and-white propeller aircraft exploring a procedural alpine lake valley in real time. No browser, static scenery or external runtime assets are used.
+Native Android OpenGL ES 3 flight simulator: a red-and-white propeller aircraft exploring a procedural alpine lake valley, updated with a physically based rendering and atmosphere pipeline. No browser, static scenery or external runtime assets are required.
 
 ## Build
 
@@ -10,7 +10,7 @@ JDK 17 and Android SDK 36:
 sh gradlew assembleDebug assembleDebugAndroidTest testDebugUnitTest lintDebug
 ```
 
-Installable debug APK: `app/build/outputs/apk/debug/app-debug.apk`. The GitHub Actions workflow builds the APK and instrumentation test APK, runs JVM tests and lint, and uploads both the APK and reports. It does not start an emulator.
+Installable debug APK: `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions builds the APK and instrumentation test APK, runs JVM tests and lint, and uploads the APK and reports. It does not start an emulator.
 
 ## Fly
 
@@ -19,23 +19,28 @@ Install on a GLES 3 Android device (API 26+), landscape:
 - Left circular stick: bank left/right and push up/down to pitch.
 - Right vertical throttle rail: 0% at bottom, 100% at top.
 - Round `UP` / `DOWN`: hold to pitch up or down.
-- Pause card: pauses and offers `RESUME` / `RESTART`.
+- Pause card: pauses and offers `RESUME`, `RESTART`, `RESET TOUR` and `LOGBOOK`.
+- `CAM CHASE` / `CAM COCKPIT`: toggles the smooth chase camera and the cockpit view with modeled interior, dashboard, wings, nose and propeller.
+- Weather button cycles Sunrise, Clear Noon, Golden Hour, Mist and Storm with blended sun, sky, fog, clouds, water and wave lighting.
+- Speaker button toggles procedural engine/wind/stall/impact audio and persists mute.
+- Tour pill shows ring progress and time; cyan guided ring beacons mark the next checkpoint and an off-screen arrow points toward it.
 - Speed is km/h; altitude is metres above the lake.
 
-The aircraft includes modeled fuselage, wings, canopy, gear and tail, moving propeller and control surfaces, damped chase camera, stall/low-speed lift loss, extinguishing/recovering stall by pitching down with power, water/terrain impact detection and restart. The overlay respects display cutouts and handles multitouch.
+The aircraft includes modeled fuselage, wings, transparent canopy, cockpit interior, instrument displays, landing gear, nav/beacon/landing lights, tail and animated control surfaces and propeller. Flight uses fixed-step lift, thrust, drag, gravity, banked turns and low-speed stall recovery with water/terrain impacts and restart.
 
 ## Environment and rendering
 
-- Periodic 12.3 km terrain height field with snow peaks, valley slopes, lake, shore, two islands, forest instances, cliffs and animated waterfalls. Height, trees and collision share one source.
-- Directional sunlight, 1024² shadow map with PCF, hemisphere bounce/ambient, sky gradient with sun disc, distance haze and depth-limited volumetric fog/clouds with low-level mist.
-- Water with animated normals, Fresnel sky/ridge reflections, moving sun glint, shallow/shore transparency and shoreline foam.
-- Wingtip vapor trails from real wingtip positions, speed-dependent environment blur, camera shake on power changes.
-- Adaptive render resolution (offscreen framebuffer), tree density/range and volumetric sample count driven by frame pacing and Android thermal status; HUD remains native-resolution.
+- Periodic 12.3 km terrain height field with snow peaks, valley slopes, lake, shoreline, islands and cliffs; shared collision heights. A lakeside alpine village, church, shore boulders and layered instanced conifers with wind sway populate the valley; terrain-following waterfalls cascade into the lake.
+- Cook-Torrance PBR direct lighting, Schlick Fresnel, environment sky reflections, directional 1024² shadow map with PCF, hemisphere ambient/bounce lighting, slope/foliage AO, generated mipmapped detail texture and micro-normal terrain relief.
+- Dynamic sky gradient, sun halo/disc, aerial perspective, depth-limited volumetric mist/clouds, weather-driven fog density and cloud cover.
+- Water with layered animated wave normals, Fresnel sky/ridge reflections, wave-crest subsurface tint, moving sun glint, shallow/shore transparency, shoreline foam and storm whitecaps.
+- Transparent canopy glass, emissive instruments and navigation lights, transparent HUD-safe logbook overlay, wingtip vapor, speed-dependent environment blur and camera shake.
+- Adaptive 3D render scale, tree density/range and volumetric samples driven by frame pacing and Android thermal status; the native HUD stays sharp.
 
 ## Verification
 
-- JVM: 60 s fixed-step neutral flight at 30/144 FPS, throttle/climb/descent/banked turns, stall recovery, glide, pause, water and terrain impacts, islands and water route.
+- JVM tests: fixed-step neutral flight at 30/144 FPS, throttle/climb/descent/banked turns, glide, stall recovery, pause, impacts, water route and islands, weather presets/blending, tour safety/reset/re-crossing, logbook round-trip/cap, procedural audio signal/mute.
 - Instrumentation (`app/src/androidTest`, compile-checked in CI): drives the HUD, checks throttle, climb, pause/resume, both impacts, restarts, rendered pixel variety and saves screenshots.
-- Device visual check: install the APK and fly the route; report device/GPU and any visual or frame-pacing issue. No device signoff is implied by CI alone.
+- Device visual check: install the APK and fly the route; report device/GPU and any visual, audio or frame-pacing issue. No device signoff is implied by CI alone.
 
 Architecture decisions, frame targets and verification gates are in [AGENTS.md](AGENTS.md); task guides are in [.agents/skills](.agents/skills).
