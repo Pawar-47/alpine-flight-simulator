@@ -49,17 +49,17 @@ class FlightTest {
     fun pauseStopsTimeAndImpactsStopFlight() {
         val f = Flight()
         f.pause()
-        val z = f.z
+        val startZ = f.z
         fly(f, 1.0)
-        assertEquals(z, f.z, 0.0)
+        assertEquals(startZ, f.z, 0.0)
         f.pause()
         f.advance(1.0 / 120)
-        assertTrue(f.z < z)
+        assertTrue(f.z < startZ)
 
         val water = Flight().apply {
-            x = 0.0
-            z = 0.0
-            y = 0.0
+            this.x = 0.0
+            this.z = 0.0
+            this.y = 0.0
         }
         check(Valley.ground(water.x, water.z) < 0)
         water.advance(1.0 / 120)
@@ -81,9 +81,9 @@ class FlightTest {
         val ridge = Valley.ground(slopeX, slopeZ)
         assertTrue(ridge > 120.0)
         val terrain = Flight().apply {
-            x = slopeX
-            z = slopeZ
-            y = ridge * .5
+            this.x = slopeX
+            this.z = slopeZ
+            this.y = ridge * .5
         }
         terrain.advance(1.0 / 120)
         assertEquals("Terrain impact", terrain.state)
