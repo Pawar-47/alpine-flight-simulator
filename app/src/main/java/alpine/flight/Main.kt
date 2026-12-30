@@ -4,9 +4,12 @@ import android.annotation.TargetApi
 import android.app.Activity
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.opengl.GLSurfaceView
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
@@ -44,6 +47,12 @@ class Main : Activity() {
         surface.queueEvent { scene.pauseIfFlying() }
         surface.onPause()
         super.onPause()
+    }
+
+    @TargetApi(Build.VERSION_CODES.Q)
+    fun thermalStatus(): Int {
+        if (Build.VERSION.SDK_INT < 29) return 0
+        return (getSystemService(PowerManager::class.java)?.currentThermalStatus ?: 0).coerceIn(0, 6)
     }
 
     @Suppress("DEPRECATION")
@@ -89,52 +98,186 @@ class Main : Activity() {
 }
 
 class Hud(val host: Main) : View(host) {
-    val ink = Paint(3).apply {
+    private val ink = Paint(3).apply {
         textAlign = Paint.Align.CENTER
         isFakeBoldText = true
     }
+    private val stroke = Paint(3).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val fill = Paint(3).apply { style = Paint.Style.FILL }
+    private val shape = Path()
+    private val box = RectF()
     private val fingers = mutableMapOf<Int, Int>()
     private var dx = 0f
     private var dy = 0f
     private var lift = 0
-    private val u get() = min(height / 100f, width / 150f)
+    private var frames = 0
+
+    private val safeL get() = if (Build.VERSION.SDK_INT >= 28) rootWindowInsets?.displayCutout?.safeInsetLeft?.toFloat() ?: 0f else 0f
+    private val safeR get() = if (Build.VERSION.SDK_INT >= 28) rootWindowInsets?.displayCutout?.safeInsetRight?.toFloat() ?: 0f else 0f
+    private val safeT get() = if (Build.VERSION.SDK_INT >= 28) rootWindowInsets?.displayCutout?.safeInsetTop?.toFloat() ?: 0f else 0f
+    private val safeB get() = if (Build.VERSION.SDK_INT >= 28) rootWindowInsets?.displayCutout?.safeInsetBottom?.toFloat() ?: 0f else 0f
+    private val u get() = min((height - safeT - safeB) / 100f, (width - safeL - safeR) / 150f)
+
+    fun contentWidth(): Float = (width - safeL - safeR) / u
+    fun contentHeight(): Float = (height - safeT - safeB) / u
+    fun screenX(x: Float): Float = safeL + x * u
+    fun screenY(y: Float): Float = safeT + y * u
 
     override fun onDraw(c: Canvas) {
-        c.scale(u, u)
-        val w = width / u
-        val h = height / u
+        if (++frames % 120 == 0) host.scene.thermal = host.thermalStatus()
+        val w = contentWidth()
+        val h = contentHeight()
         val s = host.scene.info
+        c.save()
+        c.translate(safeL, safeT)
+        c.scale(u, u)
 
-        fun badge(x: Float, y: Float, r: Float, label: String) {
-            ink.color = 0xAB112339.toInt()
-            c.drawRoundRect(x - r, y - 6, x + r, y + 6, 3f, 3f, ink)
-            ink.color = -1
-            ink.textSize = 4f
-            c.drawText(label, x, y + 1.4f, ink)
+        fun glass(x1: Float, y1: Float, x2: Float, y2: Float, radius: Float) {
+            box.set(x1, y1, x2, y2)
+            ink.color = 0x7C0E1B2A
+            c.drawRoundRect(box, radius, radius, ink)
+            stroke.color = 0x45E4F2FF
+            stroke.strokeWidth = .55f
+            c.drawRoundRect(box, radius, radius, stroke)
+        }
+        fun text(value: String, x: Float, y: Float, size: Float, alpha: Float = 1f) {
+            ink.color = ((alpha * 255).toInt().coerceIn(0, 255) shl 24) or 0xF4FAFF
+            ink.textSize = size
+            c.drawText(value, x, y, ink)
+        }
+        fun pill(cx: Float, cy: Float, halfW: Float, halfH: Float, value: String, size: Float) {
+            glass(cx - halfW, cy - halfH, cx + halfW, cy + halfH, halfH)
+            text(value, cx, cy + size * .34f, size)
         }
 
-        badge(18f, 11f, 11f, "PAUSE")
-        badge(51f, 11f, 20f, "${s.speed} KM/H")
-        badge(w - 26, 11f, 19f, "${s.alt} M")
+        // Pause card.
+        glass(3f, 5.5f, 16f, 18.5f, 4.2f)
+        fill.color = 0xF4FAFF
+        box.set(7f, 9f, 8.7f, 15f); c.drawRoundRect(box, .6f, .6f, fill)
+        box.set(10.5f, 9f, 12.2f, 15f); c.drawRoundRect(box, .6f, .6f, fill)
+
+        // Speed card with a small gauge.
+        glass(22f, 4f, 68f, 19.5f, 5.4f)
+        stroke.color = 0xE8F4FAFF
+        stroke.strokeWidth = .9f
+        c.drawCircle(30.5f, 12.2f, 4.2f, stroke)
+        c.drawLine(30.5f, 12.2f, 33.2f, 9.4f, stroke)
+        text("SPEED", 50.5f, 9.1f, 2.35f, .64f)
+        text("${s.speed}", 48f, 16.1f, 5.35f)
+        text("KM/H", 61.1f, 15.8f, 2.55f, .78f)
+
+        // Altitude card with peak glyph.
+        val al = w - 68f
+        glass(al, 4f, w - 3f, 19.5f, 5.4f)
+        shape.reset()
+        shape.moveTo(al + 8.2f, 15.2f); shape.lineTo(al + 12.1f, 8.5f); shape.lineTo(al + 16f, 15.2f); shape.close()
+        c.drawPath(shape, fill)
+        text("ALTITUDE", w - 34f, 9.1f, 2.35f, .64f)
+        text("${s.alt}", w - 41f, 16.1f, 5.35f)
+        text("M", w - 25.5f, 15.8f, 2.9f, .78f)
+
+        // Aiming reticle.
+        stroke.color = 0xD9FFFFFF
+        stroke.strokeWidth = .6f
+        c.drawCircle(w / 2, h / 2, 2.35f, stroke)
+        val gap = 3.5f
+        val end = 5.8f
+        c.drawLine(w / 2 - end, h / 2, w / 2 - gap, h / 2, stroke)
+        c.drawLine(w / 2 + gap, h / 2, w / 2 + end, h / 2, stroke)
+        c.drawLine(w / 2, h / 2 - end, w / 2, h / 2 - gap, stroke)
+        c.drawLine(w / 2, h / 2 + gap, w / 2, h / 2 + end, stroke)
+        fill.color = 0xE8FFFFFF
+        c.drawCircle(w / 2, h / 2, .45f, fill)
+
         if (s.state.isEmpty()) {
-            ink.color = 0x88112339.toInt()
-            c.drawCircle(24f, h - 23, 16f, ink)
-            ink.color = -1
-            c.drawCircle(24 + dx * 11, h - 23 + dy * 11, 5f, ink)
-            badge(w - 19, h - 35, 12f, "CLIMB")
-            badge(w - 19, h - 16, 12f, "DOWN")
-            val x = w - 47
-            ink.color = 0xAA112339.toInt()
-            c.drawRoundRect(x - 5, h - 43, x + 5, h - 9, 5f, 5f, ink)
-            ink.color = -1
-            c.drawCircle(x, h - 13 - 26 * s.power, 4f, ink)
-            badge(x, h - 51, 12f, "THR ${(100 * s.power).roundToInt()}%")
+            // Glass joystick with four direction arrows and a soft thumb.
+            val cx = 24f
+            val cy = h - 23f
+            fill.color = 0x6E0D1B2A
+            c.drawCircle(cx, cy, 16f, fill)
+            stroke.color = 0x9EE4F2FF
+            stroke.strokeWidth = 1.05f
+            c.drawCircle(cx, cy, 16f, stroke)
+            fill.color = 0x24FFFFFF
+            c.drawCircle(cx, cy, 12.7f, fill)
+            fill.color = 0xD9F4FAFF
+            fun arrow(ax: Float, ay: Float) {
+                val px = -ay
+                val py = ax
+                shape.reset()
+                shape.moveTo(cx + ax * 15f, cy + ay * 15f)
+                shape.lineTo(cx + ax * 11.2f + px * 2.35f, cy + ay * 11.2f + py * 2.35f)
+                shape.lineTo(cx + ax * 11.2f - px * 2.35f, cy + ay * 11.2f - py * 2.35f)
+                shape.close()
+                c.drawPath(shape, fill)
+            }
+            arrow(0f, -1f); arrow(0f, 1f); arrow(-1f, 0f); arrow(1f, 0f)
+            fill.color = 0xC7D5DCE2
+            c.drawCircle(cx + dx * 9.3f, cy + dy * 9.3f, 5.2f, fill)
+            stroke.color = 0x66FFFFFF
+            stroke.strokeWidth = .55f
+            c.drawCircle(cx + dx * 9.3f, cy + dy * 9.3f, 5.2f, stroke)
+
+            // Round fly-up and fly-down buttons with top-view aircraft silhouettes.
+            fun aircraftButton(bx: Float, by: Float, up: Boolean, label: String) {
+                fill.color = 0x730D1B2A
+                c.drawCircle(bx, by, 9.3f, fill)
+                stroke.color = 0x9EE4F2FF
+                stroke.strokeWidth = .85f
+                c.drawCircle(bx, by, 9.3f, stroke)
+                c.save()
+                c.translate(bx, by - 1.3f)
+                if (!up) c.rotate(180f)
+                shape.reset()
+                shape.moveTo(0f, -4.7f)
+                shape.lineTo(1.15f, -1.7f)
+                shape.lineTo(4.3f, .1f)
+                shape.lineTo(4.3f, 1.1f)
+                shape.lineTo(1.15f, .45f)
+                shape.lineTo(1.15f, 2.9f)
+                shape.lineTo(2.3f, 3.8f)
+                shape.lineTo(2.3f, 4.5f)
+                shape.lineTo(0f, 3.7f)
+                shape.lineTo(-2.3f, 4.5f)
+                shape.lineTo(-2.3f, 3.8f)
+                shape.lineTo(-1.15f, 2.9f)
+                shape.lineTo(-1.15f, .45f)
+                shape.lineTo(-4.3f, 1.1f)
+                shape.lineTo(-4.3f, .1f)
+                shape.lineTo(-1.15f, -1.7f)
+                shape.close()
+                fill.color = 0xF4FAFF
+                c.drawPath(shape, fill)
+                c.restore()
+                text(label, bx, by + 6.7f, 2.25f, .92f)
+            }
+            aircraftButton(w - 19f, h - 36f, true, "UP")
+            aircraftButton(w - 19f, h - 16.5f, false, "DOWN")
+
+            // Throttle rail and knob.
+            val tx = w - 47f
+            val knob = h - 13f - 26f * s.power
+            glass(tx - 5.3f, h - 43.5f, tx + 5.3f, h - 8.5f, 5.3f)
+            fill.color = 0x33FFFFFF
+            box.set(tx - 2.3f, knob, tx + 2.3f, h - 10.5f)
+            c.drawRoundRect(box, 2.3f, 2.3f, fill)
+            fill.color = 0xF4FAFF
+            c.drawCircle(tx, knob, 4.1f, fill)
+            stroke.color = 0x66FFFFFF
+            stroke.strokeWidth = .5f
+            c.drawCircle(tx, knob, 4.1f, stroke)
+            pill(tx, h - 51f, 11.5f, 4.6f, "THR ${(100 * s.power).roundToInt()}%", 2.65f)
         } else {
-            c.drawColor(0x55081424)
-            badge(w / 2, h / 2 - 10, 24f, s.state)
-            if (s.state == "Paused") badge(w / 2, h / 2 + 6, 18f, "RESUME")
-            badge(w / 2, h / 2 + 22, 18f, "RESTART")
+            c.drawColor(0x76101C2B)
+            glass(w / 2 - 64f, h / 2 - 33f, w / 2 + 64f, h / 2 + 34f, 9f)
+            text(s.state, w / 2, h / 2 - 15f, 6.6f)
+            if (s.state == "Paused") pill(w / 2, h / 2 + 6f, 27f, 6.1f, "RESUME", 3.6f)
+            pill(w / 2, h / 2 + 22f, 27f, 6.1f, "RESTART", 3.6f)
         }
+        c.restore()
         postInvalidateOnAnimation()
     }
 
@@ -160,18 +303,18 @@ class Hud(val host: Main) : View(host) {
     override fun onTouchEvent(e: MotionEvent): Boolean {
         val action = e.actionMasked
         val index = e.actionIndex
-        val w = width / u
-        val h = height / u
+        val w = contentWidth()
+        val h = contentHeight()
         if (action == MotionEvent.ACTION_CANCEL) {
             release()
             return true
         }
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
-            val x = e.getX(index) / u
-            val y = e.getY(index) / u
+            val x = (e.getX(index) - safeL) / u
+            val y = (e.getY(index) - safeT) / u
             val state = host.scene.info.state
             if (state.isNotEmpty()) {
-                if (action == MotionEvent.ACTION_DOWN && abs(x - w / 2) < 19) {
+                if (action == MotionEvent.ACTION_DOWN && abs(x - w / 2) < 29) {
                     if (abs(y - h / 2 - 22) < 8) {
                         release()
                         host.surface.queueEvent { host.scene.restart() }
@@ -182,7 +325,7 @@ class Hud(val host: Main) : View(host) {
                 }
                 return true
             }
-            if (action == MotionEvent.ACTION_DOWN && x < 31 && y < 20) {
+            if (action == MotionEvent.ACTION_DOWN && x < 21 && y < 22) {
                 release()
                 host.surface.queueEvent { host.scene.togglePause() }
                 return true
@@ -191,7 +334,7 @@ class Hud(val host: Main) : View(host) {
                 hypot(x - 24, y - h + 23) < 19 -> 1
                 abs(x - w + 47) < 10 && y > h - 46 -> 2
                 abs(x - w + 19) < 14 &&
-                    (abs(y - (h - 35)) < 11 || abs(y - (h - 16)) < 11) -> 3
+                    (abs(y - (h - 36)) < 12 || abs(y - (h - 16.5f)) < 12) -> 3
                 else -> null
             }
             if (role != null && role !in fingers.values) fingers[e.getPointerId(index)] = role
@@ -199,8 +342,8 @@ class Hud(val host: Main) : View(host) {
         for (i in 0 until e.pointerCount) {
             val id = e.getPointerId(i)
             val up = (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) && i == index
-            val x = e.getX(i) / u
-            val y = e.getY(i) / u
+            val x = (e.getX(i) - safeL) / u
+            val y = (e.getY(i) - safeT) / u
             when (fingers[id]) {
                 1 -> {
                     dx = if (up) 0f else ((x - 24) / 11).coerceIn(-1f, 1f)
@@ -210,7 +353,7 @@ class Hud(val host: Main) : View(host) {
                     val power = ((h - 13 - y) / 26).toDouble().coerceIn(0.0, 1.0)
                     host.surface.queueEvent { host.scene.flight.power = power }
                 }
-                3 -> lift = if (up) 0 else if (y < h - 25) 1 else -1
+                3 -> lift = if (up) 0 else if (y < h - 26.25f) 1 else -1
                 else -> Unit
             }
             if (up) fingers.remove(id)

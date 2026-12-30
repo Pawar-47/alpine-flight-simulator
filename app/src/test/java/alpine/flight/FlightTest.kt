@@ -1,7 +1,10 @@
 package alpine.flight
 
+import kotlin.math.PI
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -43,6 +46,41 @@ class FlightTest {
         val turn = Flight().apply { roll = 1.0 }
         fly(turn, 2.0)
         assertTrue(turn.bank > .5 && turn.heading > 0 && turn.x > 0)
+    }
+
+    @Test
+    fun valleyKeepsWaterRouteAndRaisesIslands() {
+        assertTrue(Valley.ground(0.0, 0.0) < 0.0)
+        val z = -1550.0
+        val phase = z * 2 * PI / (Valley.cell * Valley.size.toDouble()) + PI
+        val centerX = (.075 * sin(5 * phase) + .035 * sin(11 * phase)) * (Valley.size * Valley.cell / (2 * PI))
+        assertTrue(Valley.ground(centerX + 160.0, z) > 20.0)
+    }
+
+    @Test
+    fun glideAndStallRecoverWithNoseDownAndPower() {
+        val glide = Flight().apply {
+            power = 0.0
+            pitch = -.2
+        }
+        fly(glide, 10.0)
+        assertTrue(glide.y < 179.0 && glide.speed < 65.0 && glide.state.isEmpty())
+
+        val stall = Flight().apply {
+            speed = 20.0
+            y = 600.0
+            path = .2
+            pitch = 1.0
+            power = .2
+        }
+        fly(stall, 1.0)
+        assertTrue(stall.stalled)
+        stall.pitch = -1.0
+        stall.power = 1.0
+        fly(stall, 8.0)
+        assertTrue(stall.speed > 34.0)
+        assertFalse(stall.stalled)
+        assertTrue(stall.state.isEmpty())
     }
 
     @Test

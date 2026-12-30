@@ -29,8 +29,7 @@ class RouteTest {
             var result = 0f to 0f
             inst.runOnMainSync {
                 val hud = m.hud
-                val unit = minOf(hud.height / 100f, hud.width / 150f)
-                result = hud.width / unit to hud.height / unit
+                result = hud.contentWidth() to hud.contentHeight()
             }
             return result
         }
@@ -38,8 +37,7 @@ class RouteTest {
         fun dispatch(action: Int, x: Float, y: Float, downTime: Long) {
             inst.runOnMainSync {
                 val hud = m.hud
-                val unit = minOf(hud.height / 100f, hud.width / 150f)
-                val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x * unit, y * unit, 0)
+                val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, hud.screenX(x), hud.screenY(y), 0)
                 hud.dispatchTouchEvent(event)
                 event.recycle()
             }

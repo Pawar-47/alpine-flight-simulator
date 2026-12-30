@@ -12,12 +12,24 @@ object Valley {
     const val size = 256
     const val cell = 48
     private val grid = FloatArray(size * size) { index ->
-        val x = (index % size - 128) * 2.0 * Math.PI / size
-        val z = (index / size) * 2.0 * Math.PI / size
+        val i = index % size
+        val j = index / size
+        val x = (i - 128) * 2.0 * Math.PI / size
+        val z = j * 2.0 * Math.PI / size
         val d = abs(sin((x - .075 * sin(5 * z) - .035 * sin(11 * z)) / 2)) * 3900
         val ridge = 1 + .25 * sin(8 * x + 5 * z) + .17 * cos(13 * z - 4 * x) +
             .09 * sin(29 * x + 21 * z) + .05 * cos(59 * z + 47 * x)
-        ((d - 380) * .55 * ridge).toFloat()
+        val wx = (i - 128) * cell.toDouble()
+        val wz = (j - 128) * cell.toDouble()
+        val centerWx = (.075 * sin(5 * z) + .035 * sin(11 * z)) * (size * cell / (2.0 * Math.PI))
+        fun island(cx: Double, cz: Double, height: Double, radius: Double): Double {
+            val dx = wx - cx
+            val dz = wz - cz
+            return height * exp(-(dx * dx + dz * dz) / (2 * radius * radius))
+        }
+        val islands = island(centerWx + 160.0, -1550.0, 300.0, 72.0) +
+            island(centerWx - 150.0, -3300.0, 260.0, 66.0)
+        ((d - 380) * .55 * ridge + islands).toFloat()
     }
 
     fun node(i: Int, j: Int) = grid[(j and 255) * size + (i and 255)]
@@ -50,6 +62,7 @@ class Flight {
     var pitch = 0.0
     var power = .6
     var state = ""
+    var stalled = false
     private var remaining = 0.0
 
     fun pause() {
@@ -76,12 +89,15 @@ class Flight {
         val cl = ((9.81 * cos(path) + (.22 * pitch - path) * speed * .85) * 1000 / (qs * cos(bank)))
             .coerceIn(-.6, 1.45)
         val lift = qs * cl
-        val drag = qs * (.032 + .055 * cl * cl)
+        val stall = ((36.0 - speed) / 10.0).coerceIn(0.0, 1.0)
+        stalled = stall > .25
+        val effectiveLift = lift * (1 - .4 * stall)
+        val drag = qs * (.032 + .055 * cl * cl + .03 * stall)
         val trimQ = 8.8 * 65 * 65
-        val thrust = power / .6 * (trimQ * .032 + .055 * 9810 * 9810 / trimQ)
+        val thrust = power / .6 * (trimQ * .032 + .055 * 9810 * 9810 / trimQ) * (1 - .25 * stall)
         speed = max(10.0, speed + dt * ((thrust - drag) / 1000 - 9.81 * sin(path)))
-        path = (path + dt * (lift * cos(bank) / 1000 - 9.81 * cos(path)) / speed).coerceIn(-1.2, .6)
-        heading += dt * lift * sin(bank) / (1000 * speed * cos(path))
+        path = (path + dt * (effectiveLift * cos(bank) / 1000 - 9.81 * cos(path)) / speed).coerceIn(-1.2, .6)
+        heading += dt * effectiveLift * sin(bank) / (1000 * speed * cos(path))
         x += dt * speed * cos(path) * sin(heading)
         z -= dt * speed * cos(path) * cos(heading)
         y += dt * speed * sin(path)
