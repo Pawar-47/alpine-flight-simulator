@@ -11,14 +11,72 @@ import kotlin.math.sin
 object Valley {
     const val size = 256
     const val cell = 48
+
+    private fun hash(x: Int, y: Int, seed: Int): Double {
+        var h = x * 374761393 + y * 668265263 + seed * 1442695041
+        h = (h xor (h ushr 13)) * 1274126177
+        h = h xor (h ushr 16)
+        return (h and 0x7fffffff).toDouble() / 2147483647.0
+    }
+
+    private fun periodicNoise(u: Double, v: Double, cells: Int, seed: Int): Double {
+        val gx = u * cells
+        val gy = v * cells
+        val x0 = floor(gx).toInt()
+        val y0 = floor(gy).toInt()
+        val fx = gx - x0
+        val fy = gy - y0
+        fun corner(ix: Int, iy: Int): Double {
+            val wx = ((ix % cells) + cells) % cells
+            val wy = ((iy % cells) + cells) % cells
+            return hash(wx, wy, seed)
+        }
+        val sx = fx * fx * (3.0 - 2.0 * fx)
+        val sy = fy * fy * (3.0 - 2.0 * fy)
+        val a = corner(x0, y0)
+        val b = corner(x0 + 1, y0)
+        val c = corner(x0, y0 + 1)
+        val d = corner(x0 + 1, y0 + 1)
+        val top = a + (b - a) * sx
+        val bottom = c + (d - c) * sx
+        return top + (bottom - top) * sy
+    }
+
+    /** Periodic domain-warped ridged multifractal used to carve mountain ridges and gullies. */
+    private fun erosion(u: Double, v: Double): Double {
+        var total = 0.0
+        var normal = 0.0
+        var amplitude = 0.55
+        var cells = 4
+        var weight = 1.0
+        for (octave in 0 until 4) {
+            val wu = u + .018 * sin(2.0 * Math.PI * (v * 2.0 + octave * .27)) +
+                .009 * sin(2.0 * Math.PI * (v * 5.0 - u))
+            val wv = v + .016 * sin(2.0 * Math.PI * (u * 2.0 + octave * .31)) +
+                .007 * sin(2.0 * Math.PI * (u * 5.0 + v))
+            val n = periodicNoise(wu, wv, cells, 47 + octave * 31)
+            val ridge = 1.0 - abs(n * 2.0 - 1.0)
+            val eroded = ridge * ridge * weight
+            weight = (.38 + .62 * eroded).coerceIn(.22, 1.0)
+            total += eroded * amplitude
+            normal += amplitude
+            amplitude *= .5
+            cells *= 2
+        }
+        return (total / normal).coerceIn(0.0, 1.0)
+    }
+
     private val grid = FloatArray(size * size) { index ->
         val i = index % size
         val j = index / size
+        val u = i.toDouble() / size
+        val v = j.toDouble() / size
         val x = (i - 128) * 2.0 * Math.PI / size
         val z = j * 2.0 * Math.PI / size
         val d = abs(sin((x - .075 * sin(5 * z) - .035 * sin(11 * z)) / 2)) * 3900
         val ridge = 1 + .25 * sin(8 * x + 5 * z) + .17 * cos(13 * z - 4 * x) +
             .09 * sin(29 * x + 21 * z) + .05 * cos(59 * z + 47 * x)
+        val sculpt = .82 + .36 * erosion(u, v)
         val wx = (i - 128) * cell.toDouble()
         val wz = (j - 128) * cell.toDouble()
         val centerWx = (.075 * sin(5 * z) + .035 * sin(11 * z)) * (size * cell / (2.0 * Math.PI))
@@ -29,7 +87,16 @@ object Valley {
         }
         val islands = island(centerWx + 160.0, -1550.0, 300.0, 72.0) +
             island(centerWx - 150.0, -3300.0, 260.0, 66.0)
-        ((d - 380) * .55 * ridge + islands).toFloat()
+        ((d - 380) * .55 * ridge * sculpt + islands).toFloat()
+    }
+
+    /** Non-collision near-field relief for the camera-following visual terrain patch. */
+    fun fineRelief(x: Double, z: Double): Float {
+        val u = x / (size * cell.toDouble())
+        val v = z / (size * cell.toDouble())
+        val broad = erosion(u * 2.0, v * 2.0)
+        val fine = erosion(u * 4.0 + .137, v * 4.0 + .271)
+        return ((broad * .55 + fine * .45 - .46) * 3.2).toFloat()
     }
 
     fun node(i: Int, j: Int) = grid[(j and 255) * size + (i and 255)]
