@@ -86,12 +86,6 @@ jobs:
             adb pull /sdcard/Android/data/alpine.flight/files screenshots || true
             echo "=== FILES ==="; find screenshots -type f 2>/dev/null | sort || true
             exit 0
-      - name: Show emulator diagnostics
-        if: always()
-        run: |
-          echo "=== SCREENSHOT TEST ==="; tail -100 instr1.txt 2>/dev/null || true
-          echo "=== ROUTE TEST ==="; tail -60 route.txt 2>/dev/null || true
-          echo "=== FILES ==="; find screenshots -type f 2>/dev/null | sort || true
       - name: Upload gameplay screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -112,12 +106,20 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ ! -d screenshots ] || [ -z "$(find screenshots -name '*.png' -print -quit)" ]; then exit 0; fi
+          if [ ! -d screenshots ] && [ ! -f instr1.txt ]; then exit 0; fi
           rm -rf /tmp/shots && mkdir -p /tmp/shots
-          find screenshots -name '*.png' -exec cp {} /tmp/shots/ \;
+          if [ -d screenshots ]; then find screenshots -type f -exec cp {} /tmp/shots/ \; ; fi
+          cp instr1.txt route.txt /tmp/shots/ 2>/dev/null || true
           cd /tmp/shots
           git init -q
           git checkout -q -b ci-screenshots
           git add -A
           git -c user.name="Android CI" -c user.email="actions@github.com" commit -q -m "Capture gameplay screenshots from ${GITHUB_SHA}"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:ci-screenshots
+      - name: Show emulator diagnostics
+        if: always()
+        run: |
+          echo "=== SCREENSHOT TEST HEAD ==="; head -20 instr1.txt 2>/dev/null || true
+          echo "=== SCREENSHOT TEST TAIL ==="; tail -20 instr1.txt 2>/dev/null || true
+          echo "=== ROUTE TAIL ==="; tail -20 route.txt 2>/dev/null || true
+          echo "=== FILES ==="; find screenshots -type f 2>/dev/null | sort || true
