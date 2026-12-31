@@ -64,16 +64,16 @@ class ScreenshotsTest {
 
         fun shot(name: String, checkPixels: Boolean = false) {
             val frame = checkNotNull(inst.uiAutomation.takeScreenshot()) { name }
+            val folder = checkNotNull(inst.targetContext.getExternalFilesDir(null))
+            File(folder, name).outputStream().use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
             if (checkPixels) {
                 val colors = mutableSetOf<Int>()
                 for (i in 0..12) for (j in 0..6) {
                     colors += frame.getPixel(frame.width * (i + 1) / 14, frame.height * (j + 1) / 8)
                 }
+                frame.recycle()
                 check(colors.size >= 6) { "Rendered frame $name has only ${colors.size} sampled colors" }
-            }
-            val folder = checkNotNull(inst.targetContext.getExternalFilesDir(null))
-            File(folder, name).outputStream().use { frame.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            frame.recycle()
+            } else frame.recycle()
         }
 
         fun place(px: Double, py: Double, pz: Double, hd: Double, pt: Double, sp: Double, pw: Double) {
@@ -87,7 +87,7 @@ class ScreenshotsTest {
 
         try {
             gl {
-                m.scene.qualityOverride = .8f
+                m.scene.qualityOverride = .6f
                 m.scene.snapWeather(1)
                 m.scene.flight.apply { power = .6; speed = 65.0 }
             }
