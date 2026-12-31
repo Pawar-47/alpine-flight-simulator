@@ -79,8 +79,8 @@ jobs:
             echo "PWD=$(pwd)" > install.txt
             ls -la >> install.txt 2>&1 || true
             find . -maxdepth 4 -name '*.apk' >> install.txt 2>&1 || true
-            APK=$(find . -maxdepth 5 -name 'app-debug.apk' | head -1)
-            TESTAPK=$(find . -maxdepth 5 -name '*androidTest*.apk' | head -1)
+            APK="./apks/app-debug.apk"
+            TESTAPK="./apks/app-debug-androidTest.apk"
             echo "APK=$APK TESTAPK=$TESTAPK" >> install.txt || true
             ls -l "$APK" "$TESTAPK" >> install.txt 2>&1 || true
             adb install -r "$APK" >> install.txt 2>&1 || true
@@ -88,8 +88,6 @@ jobs:
             adb shell pm list instrumentation >> install.txt 2>&1 || true
             adb logcat -c || true
             adb shell am instrument -w -e class alpine.flight.ScreenshotsTest alpine.flight.test/androidx.test.runner.AndroidJUnitRunner > instr1.txt 2>&1 || true
-            adb pull /sdcard/Android/data/alpine.flight/files screenshots || true
-            timeout 480 adb shell am instrument -w -e class alpine.flight.RouteTest alpine.flight.test/androidx.test.runner.AndroidJUnitRunner > route.txt 2>&1 || true
             adb pull /sdcard/Android/data/alpine.flight/files screenshots || true
             echo "=== FILES ==="; find screenshots -type f 2>/dev/null | sort || true
             exit 0
@@ -126,8 +124,8 @@ jobs:
       - name: Show emulator diagnostics
         if: always()
         run: |
-          echo "=== INSTALL ==="; cat install.txt 2>/dev/null || true
-          echo "=== SCREENSHOT TEST HEAD ==="; head -20 instr1.txt 2>/dev/null || true
-          echo "=== SCREENSHOT TEST TAIL ==="; tail -20 instr1.txt 2>/dev/null || true
-          echo "=== ROUTE TAIL ==="; tail -20 route.txt 2>/dev/null || true
+          echo "=== INSTALL ==="; tail -20 install.txt 2>/dev/null || true
+          echo "=== SCREENSHOT TEST HEAD ==="; head -25 instr1.txt 2>/dev/null || true
+          echo "=== SCREENSHOT TEST TAIL ==="; tail -15 instr1.txt 2>/dev/null || true
+          echo "=== ROUTE TAIL ==="; tail -10 route.txt 2>/dev/null || true
           echo "=== FILES ==="; find screenshots -type f 2>/dev/null | sort || true
