@@ -11,7 +11,6 @@ import android.opengl.GLSurfaceView
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
-import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
@@ -23,11 +22,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
-import kotlin.math.roundToInt
-import kotlin.math.sin
 
 class Main : Activity() {
     lateinit var surface: GLSurfaceView
@@ -164,9 +160,6 @@ class Hud(val host: Main) : View(host) {
     private var confirmClear = false
     private var lastState = ""
     private var lastRingPulse = 0
-    private var lastWeather = host.scene.weatherIndex
-    private var weatherNotice = ""
-    private var weatherNoticeUntil = 0L
     private val u get() = min((height - safeT - safeB) / 100f, (width - safeL - safeR) / 150f)
 
     @TargetApi(Build.VERSION_CODES.P)
@@ -208,13 +201,6 @@ class Hud(val host: Main) : View(host) {
         if (s.ringPulse != lastRingPulse) {
             host.sound.checkpoint(s.tourComplete)
             lastRingPulse = s.ringPulse
-        }
-        val nowMs = SystemClock.elapsedRealtime()
-        val wi = host.scene.weatherIndex
-        if (wi != lastWeather) {
-            lastWeather = wi
-            weatherNotice = Weather.names[wi]
-            weatherNoticeUntil = nowMs + 2200L
         }
         c.save()
         c.translate(safeL, safeT)
@@ -350,29 +336,34 @@ class Hud(val host: Main) : View(host) {
             return
         }
 
-        // Top telemetry and pause card.
-        glass(3f, 5.5f, 16f, 18.5f, 4.2f)
+        // Exact reference gameplay layout: pause + speed top-left, altitude top-right.
+        glass(3f, 4f, 16f, 19.5f, 4.2f)
         fill.color = 0xF4FAFF
-        box.set(7f, 9f, 8.7f, 15f); c.drawRoundRect(box, .6f, .6f, fill)
-        box.set(10.5f, 9f, 12.2f, 15f); c.drawRoundRect(box, .6f, .6f, fill)
-        glass(22f, 4f, 68f, 19.5f, 5.4f)
+        box.set(7f, 8.3f, 8.6f, 15.2f); c.drawRoundRect(box, .6f, .6f, fill)
+        box.set(10.4f, 8.3f, 12f, 15.2f); c.drawRoundRect(box, .6f, .6f, fill)
+        glass(22f, 4f, 66f, 19.5f, 5.4f)
         stroke.color = 0xE8F4FAFF.toInt()
-        stroke.strokeWidth = .9f
-        c.drawCircle(30.5f, 12.2f, 4.2f, stroke)
-        c.drawLine(30.5f, 12.2f, 33.2f, 9.4f, stroke)
-        text("SPEED", 50.5f, 9.1f, 2.35f, .64f)
-        text("${s.speed}", 48f, 16.1f, 5.35f)
-        text("KM/H", 61.1f, 15.8f, 2.55f, .78f)
-        val al = w - 68f
+        stroke.strokeWidth = .85f
+        c.drawCircle(29.5f, 11.8f, 3.9f, stroke)
+        c.drawLine(29.5f, 11.8f, 31.9f, 9.3f, stroke)
+        text("SPEED", 49f, 9f, 2.15f, .62f)
+        text("${s.speed}", 46.5f, 15.8f, 5f)
+        text("KM/H", 59f, 15.6f, 2.25f, .78f)
+        fill.color = 0x22FFFFFF
+        box.set(25f, 17.45f, 63f, 18.5f); c.drawRoundRect(box, .52f, .52f, fill)
+        fill.color = 0xD9E4F2FF.toInt()
+        box.set(25f, 17.45f, 25f + 38f * s.power.coerceIn(0f, 1f), 18.5f)
+        c.drawRoundRect(box, .52f, .52f, fill)
+        val al = w - 57f
         glass(al, 4f, w - 3f, 19.5f, 5.4f)
         shape.reset()
         shape.moveTo(al + 8.2f, 15.2f); shape.lineTo(al + 12.1f, 8.5f); shape.lineTo(al + 16f, 15.2f); shape.close()
         c.drawPath(shape, fill)
-        text("ALTITUDE", w - 34f, 9.1f, 2.35f, .64f)
-        text("${s.alt}", w - 41f, 16.1f, 5.35f)
-        text("M", w - 25.5f, 15.8f, 2.9f, .78f)
+        text("ALTITUDE", w - 27.5f, 9f, 2.15f, .62f)
+        text("${s.alt}", w - 33f, 15.8f, 5f)
+        text("M", w - 16.5f, 15.6f, 2.55f, .78f)
 
-        // Aiming reticle.
+        // Small minimal flight reticle only.
         stroke.color = 0xD9FFFFFF.toInt()
         stroke.strokeWidth = .6f
         c.drawCircle(w / 2, h / 2, 2.35f, stroke)
@@ -386,166 +377,58 @@ class Hud(val host: Main) : View(host) {
         c.drawCircle(w / 2, h / 2, .45f, fill)
 
         if (s.state.isEmpty()) {
-            // Glass joystick.
+            // One large circular directional joystick, bottom-left.
             val cx = 24f
             val cy = h - 23f
-            fill.color = 0x6E0D1B2A
-            c.drawCircle(cx, cy, 16f, fill)
-            stroke.color = 0x9EE4F2FF.toInt()
+            fill.color = 0x660D1B2A
+            c.drawCircle(cx, cy, 18f, fill)
+            stroke.color = 0x99E4F2FF.toInt()
             stroke.strokeWidth = 1.05f
-            c.drawCircle(cx, cy, 16f, stroke)
-            fill.color = 0x24FFFFFF
-            c.drawCircle(cx, cy, 12.7f, fill)
-            fill.color = 0xD9F4FAFF.toInt()
+            c.drawCircle(cx, cy, 18f, stroke)
+            fill.color = 0x20FFFFFF
+            c.drawCircle(cx, cy, 14.2f, fill)
+            fill.color = 0xE0F4FAFF.toInt()
             fun arrow(ax: Float, ay: Float) {
                 val px = -ay
                 val py = ax
                 shape.reset()
-                shape.moveTo(cx + ax * 15f, cy + ay * 15f)
-                shape.lineTo(cx + ax * 11.2f + px * 2.35f, cy + ay * 11.2f + py * 2.35f)
-                shape.lineTo(cx + ax * 11.2f - px * 2.35f, cy + ay * 11.2f - py * 2.35f)
+                shape.moveTo(cx + ax * 17f, cy + ay * 17f)
+                shape.lineTo(cx + ax * 12.5f + px * 2.6f, cy + ay * 12.5f + py * 2.6f)
+                shape.lineTo(cx + ax * 12.5f - px * 2.6f, cy + ay * 12.5f - py * 2.6f)
                 shape.close()
                 c.drawPath(shape, fill)
             }
             arrow(0f, -1f); arrow(0f, 1f); arrow(-1f, 0f); arrow(1f, 0f)
-            fill.color = 0xC7D5DCE2.toInt()
-            c.drawCircle(cx + dx * 9.3f, cy + dy * 9.3f, 5.2f, fill)
+            fill.color = 0xD0D5DCE2.toInt()
+            c.drawCircle(cx + dx * 10.5f, cy + dy * 10.5f, 5.8f, fill)
             stroke.color = 0x66FFFFFF
             stroke.strokeWidth = .55f
-            c.drawCircle(cx + dx * 9.3f, cy + dy * 9.3f, 5.2f, stroke)
+            c.drawCircle(cx + dx * 10.5f, cy + dy * 10.5f, 5.8f, stroke)
 
-            // Fly up/down aircraft buttons.
+            // Two vertically stacked circular UP and DOWN buttons, bottom-right.
             fun aircraftButton(bx: Float, by: Float, up: Boolean, label: String) {
                 fill.color = 0x730D1B2A
-                c.drawCircle(bx, by, 9.3f, fill)
+                c.drawCircle(bx, by, 9.8f, fill)
                 stroke.color = 0x9EE4F2FF.toInt()
                 stroke.strokeWidth = .85f
-                c.drawCircle(bx, by, 9.3f, stroke)
+                c.drawCircle(bx, by, 9.8f, stroke)
                 c.save()
-                c.translate(bx, by - 1.3f)
+                c.translate(bx, by - 1.7f)
                 if (!up) c.rotate(180f)
                 shape.reset()
-                shape.moveTo(0f, -4.7f); shape.lineTo(1.15f, -1.7f); shape.lineTo(4.3f, .1f)
-                shape.lineTo(4.3f, 1.1f); shape.lineTo(1.15f, .45f); shape.lineTo(1.15f, 2.9f)
-                shape.lineTo(2.3f, 3.8f); shape.lineTo(2.3f, 4.5f); shape.lineTo(0f, 3.7f)
-                shape.lineTo(-2.3f, 4.5f); shape.lineTo(-2.3f, 3.8f); shape.lineTo(-1.15f, 2.9f)
-                shape.lineTo(-1.15f, .45f); shape.lineTo(-4.3f, 1.1f); shape.lineTo(-4.3f, .1f)
-                shape.lineTo(-1.15f, -1.7f); shape.close()
+                shape.moveTo(0f, -4.4f); shape.lineTo(1.1f, -1.6f); shape.lineTo(4f, .1f)
+                shape.lineTo(4f, 1f); shape.lineTo(1.1f, .4f); shape.lineTo(1.1f, 2.7f)
+                shape.lineTo(2.15f, 3.55f); shape.lineTo(2.15f, 4.2f); shape.lineTo(0f, 3.45f)
+                shape.lineTo(-2.15f, 4.2f); shape.lineTo(-2.15f, 3.55f); shape.lineTo(-1.1f, 2.7f)
+                shape.lineTo(-1.1f, .4f); shape.lineTo(-4f, 1f); shape.lineTo(-4f, .1f)
+                shape.lineTo(-1.1f, -1.6f); shape.close()
                 fill.color = 0xF4FAFF
                 c.drawPath(shape, fill)
                 c.restore()
-                text(label, bx, by + 6.7f, 2.25f, .92f)
+                text(label, bx, by + 6.6f, 2.1f, .92f)
             }
             aircraftButton(w - 19f, h - 36f, true, "UP")
             aircraftButton(w - 19f, h - 16.5f, false, "DOWN")
-
-            // Throttle rail.
-            val tx = w - 47f
-            val knob = h - 13f - 26f * s.power
-            glass(tx - 5.3f, h - 43.5f, tx + 5.3f, h - 8.5f, 5.3f)
-            fill.color = 0x33FFFFFF
-            box.set(tx - 2.3f, knob, tx + 2.3f, h - 10.5f)
-            c.drawRoundRect(box, 2.3f, 2.3f, fill)
-            fill.color = 0xF4FAFF
-            c.drawCircle(tx, knob, 4.1f, fill)
-            stroke.color = 0x66FFFFFF
-            stroke.strokeWidth = .5f
-            c.drawCircle(tx, knob, 4.1f, stroke)
-            pill(tx, h - 51f, 11.5f, 4.6f, "THR ${(100 * s.power).roundToInt()}%", 2.65f)
-
-            // Compact icon-only camera and weather selectors above the reticle.
-            val camX = w / 2 - 8.5f
-            val wxCx = w / 2 + 8.5f
-            val selY = 28f
-            glass(camX - 6.2f, selY - 6.2f, camX + 6.2f, selY + 6.2f, 6.2f)
-            stroke.color = if (host.scene.cockpit) 0xFF62E6FF.toInt() else 0xE8F4FAFF.toInt()
-            stroke.strokeWidth = .85f
-            box.set(camX - 4.1f, selY - 2.3f, camX + 4.1f, selY + 2.6f)
-            c.drawRoundRect(box, 1.3f, 1.3f, stroke)
-            c.drawCircle(camX, selY + .1f, 1.65f, stroke)
-            shape.reset()
-            shape.moveTo(camX - 1.8f, selY - 2.3f); shape.lineTo(camX - .9f, selY - 3.5f)
-            shape.lineTo(camX + .9f, selY - 3.5f); shape.lineTo(camX + 1.8f, selY - 2.3f)
-            c.drawPath(shape, stroke)
-            glass(wxCx - 6.2f, selY - 6.2f, wxCx + 6.2f, selY + 6.2f, 6.2f)
-            stroke.color = 0xFFF2C66B.toInt()
-            stroke.strokeWidth = .85f
-            c.drawCircle(wxCx - 1.3f, selY - 1.3f, 2.0f, stroke)
-            for (k in 0 until 8) {
-                val a = k * Math.PI / 4
-                c.drawLine(
-                    wxCx - 1.3f + cos(a).toFloat() * 3.1f, selY - 1.3f + sin(a).toFloat() * 3.1f,
-                    wxCx - 1.3f + cos(a).toFloat() * 4.1f, selY - 1.3f + sin(a).toFloat() * 4.1f, stroke
-                )
-            }
-            fill.color = 0xCCE8F4FA.toInt()
-            shape.reset()
-            shape.moveTo(wxCx - 4.4f, selY + 3.3f)
-            shape.quadTo(wxCx - 4.0f, selY + .5f, wxCx - 1.6f, selY + .8f)
-            shape.quadTo(wxCx - .4f, selY - 1.6f, wxCx + 1.7f, selY + .2f)
-            shape.quadTo(wxCx + 4.1f, selY + .2f, wxCx + 4.4f, selY + 3.3f)
-            shape.close()
-            c.drawPath(shape, fill)
-
-            // Mute control below the pause card.
-            glass(3f, 21.5f, 17.5f, 30.5f, 4.1f)
-            fill.color = 0xF4FAFF
-            shape.reset()
-            shape.moveTo(6.4f, 25.1f); shape.lineTo(8.3f, 25.1f); shape.lineTo(10.8f, 23.2f)
-            shape.lineTo(10.8f, 28.8f); shape.lineTo(8.3f, 26.9f); shape.lineTo(6.4f, 26.9f); shape.close()
-            c.drawPath(shape, fill)
-            if (host.sound.muted) {
-                stroke.color = 0xFFFF8A80.toInt()
-                stroke.strokeWidth = .8f
-                c.drawLine(12.4f, 24.2f, 15.4f, 27.8f, stroke)
-                c.drawLine(15.4f, 24.2f, 12.4f, 27.8f, stroke)
-            } else {
-                stroke.color = 0xE8F4FAFF.toInt()
-                stroke.strokeWidth = .75f
-                shape.reset()
-                shape.moveTo(12.4f, 24.4f); shape.quadTo(14.1f, 26.25f, 12.4f, 28.1f)
-                c.drawPath(shape, stroke)
-                shape.reset()
-                shape.moveTo(13.8f, 23.1f); shape.quadTo(16.3f, 26.25f, 13.8f, 29.4f)
-                c.drawPath(shape, stroke)
-            }
-
-            // Tour progress pill.
-            glass(w / 2 - 21f, h - 12.5f, w / 2 + 21f, h - 4.5f, 4.2f)
-            val tourLabel = if (s.tourComplete) {
-                "TOUR COMPLETE  ${timeText(s.tourTime.toInt())}"
-            } else {
-                "RING ${(s.ring + 1).coerceAtMost(s.rings)}/${s.rings}  ${timeText(s.tourTime.toInt())}"
-            }
-            text(tourLabel, w / 2, h - 7.2f, if (s.tourComplete) 2.1f else 2.35f)
-
-            if (nowMs < weatherNoticeUntil) {
-                glass(w / 2 - 20f, h - 22.5f, w / 2 + 20f, h - 14f, 4.2f)
-                text(weatherNotice.uppercase(Locale.US), w / 2, h - 17f, 2.6f, .95f)
-            }
-
-            if (!s.tourComplete) {
-                val dx = (s.ringX - s.x).toDouble()
-                val dz = (s.ringZ - s.z).toDouble()
-                var diff = Math.atan2(dx, -dz) - s.heading.toDouble()
-                while (diff > Math.PI) diff -= 2.0 * Math.PI
-                while (diff < -Math.PI) diff += 2.0 * Math.PI
-                if (abs(diff) > .62) {
-                    val side = if (diff > 0) 1f else -1f
-                    val mx = w / 2 + side * 34f
-                    val my = h / 2 - 1f
-                    fill.color = 0xCC62E6FF.toInt()
-                    shape.reset()
-                    shape.moveTo(mx + side * 5.2f, my)
-                    shape.lineTo(mx - side * 2.6f, my - 3.4f)
-                    shape.lineTo(mx - side * 2.6f, my + 3.4f)
-                    shape.close()
-                    c.drawPath(shape, fill)
-                    stroke.color = 0x9962E6FF.toInt()
-                    stroke.strokeWidth = .55f
-                    c.drawCircle(mx - side * 5.4f, my, 1.15f, stroke)
-                }
-            }
         } else {
             c.drawColor(0x76101C2B)
             if (s.tourBanner) {
@@ -555,16 +438,23 @@ class Hud(val host: Main) : View(host) {
                 pill(w / 2, h / 2 + 10f, 27f, 6.1f, "RESTART", 3.6f)
                 pill(w / 2, h / 2 + 25f, 27f, 6.1f, "KEEP FLYING", 3.35f)
             } else {
-                glass(w / 2 - 64f, h / 2 - 37f, w / 2 + 64f, h / 2 + 34f, 9f)
-                text(s.state, w / 2, h / 2 - 25f, 5.4f)
-                pill(w / 2 + 42f, h / 2 - 25f, 17f, 4.8f, "LOGBOOK", 2.25f)
+                glass(w / 2 - 68f, h / 2 - 42f, w / 2 + 68f, h / 2 + 39f, 9f)
+                text(s.state, w / 2, h / 2 - 31f, 5.0f)
+                pill(w / 2 + 47f, h / 2 - 31f, 15f, 4.8f, "LOGBOOK", 2.05f)
                 if (s.state == "Paused") {
-                    pill(w / 2, h / 2 - 9f, 21f, 4.6f, "RESET TOUR", 2.45f)
-                    pill(w / 2, h / 2 + 6f, 27f, 6.1f, "RESUME", 3.6f)
+                    pill(w / 2 - 44f, h / 2 - 16f, 18f, 5f, if (host.scene.cockpit) "COCKPIT" else "CHASE", 2.05f)
+                    val wi = host.scene.weatherIndex
+                    pill(w / 2, h / 2 - 16f, 21f, 5f, Weather.names[wi].uppercase(Locale.US), 1.95f)
+                    pill(w / 2 + 44f, h / 2 - 16f, 18f, 5f, if (host.sound.muted) "MUTED" else "SOUND", 2.05f)
+                    pill(w / 2, h / 2 - 2f, 21f, 4.6f, "RESET TOUR", 2.35f)
+                    pill(w / 2, h / 2 + 11f, 27f, 5.6f, "RESUME", 3.3f)
+                    val ring = if (s.tourComplete) "TOUR COMPLETE" else
+                        "RING ${(s.ring + 1).coerceAtMost(s.rings)}/${s.rings}  ${timeText(s.tourTime.toInt())}"
+                    text(ring, w / 2, h / 2 + 35f, 2f, .55f)
                 } else {
-                    text("Flight saved to logbook", w / 2, h / 2 - 2f, 2.8f, .66f)
+                    text("Flight saved to logbook", w / 2, h / 2 - 11f, 2.8f, .66f)
                 }
-                pill(w / 2, h / 2 + 22f, 27f, 6.1f, "RESTART", 3.6f)
+                pill(w / 2, h / 2 + 25f, 27f, 5.6f, "RESTART", 3.3f)
             }
         }
         c.restore()
@@ -664,14 +554,31 @@ class Hud(val host: Main) : View(host) {
                         } else if (abs(x - w / 2) < 29 && abs(y - (h / 2 + 25)) < 8) {
                             release(); host.surface.queueEvent { host.scene.togglePause() }
                         }
-                    } else if (abs(x - w / 2) < 29 && abs(y - (h / 2 + 22)) < 8) {
-                        release(); host.surface.queueEvent { host.scene.restart() }
-                    } else if (state == "Paused" && abs(x - w / 2) < 23 && abs(y - (h / 2 - 9)) < 8) {
-                        release(); host.surface.queueEvent { host.scene.resetTour() }
-                    } else if (state == "Paused" && abs(x - w / 2) < 29 && abs(y - (h / 2 + 6)) < 8) {
-                        release(); host.surface.queueEvent { host.scene.togglePause() }
-                    } else if (abs(x - (w / 2 + 42)) < 19 && abs(y - (h / 2 - 25)) < 8) {
+                    } else if (abs(x - (w / 2 + 47)) < 17 && abs(y - (h / 2 - 31)) < 8) {
                         openLogbook()
+                    } else if (state == "Paused") {
+                        when {
+                            abs(x - (w / 2 - 44)) < 19 && abs(y - (h / 2 - 16)) < 8 -> {
+                                release(); host.surface.queueEvent { host.scene.toggleCockpit() }
+                            }
+                            abs(x - w / 2) < 22 && abs(y - (h / 2 - 16)) < 8 -> {
+                                release(); host.surface.queueEvent { host.scene.cycleWeather() }
+                            }
+                            abs(x - (w / 2 + 44)) < 19 && abs(y - (h / 2 - 16)) < 8 -> {
+                                host.sound.toggleMute()
+                            }
+                            abs(x - w / 2) < 23 && abs(y - (h / 2 - 2)) < 8 -> {
+                                release(); host.surface.queueEvent { host.scene.resetTour() }
+                            }
+                            abs(x - w / 2) < 29 && abs(y - (h / 2 + 11)) < 8 -> {
+                                release(); host.surface.queueEvent { host.scene.togglePause() }
+                            }
+                            abs(x - w / 2) < 29 && abs(y - (h / 2 + 25)) < 8 -> {
+                                release(); host.surface.queueEvent { host.scene.restart() }
+                            }
+                        }
+                    } else if (abs(x - w / 2) < 29 && abs(y - (h / 2 + 25)) < 8) {
+                        release(); host.surface.queueEvent { host.scene.restart() }
                     }
                 }
                 return true
@@ -680,22 +587,10 @@ class Hud(val host: Main) : View(host) {
                 release(); host.surface.queueEvent { host.scene.togglePause() }
                 return true
             }
-            if (x > 2.5f && x < 18f && y > 21f && y < 31.5f) {
-                host.sound.toggleMute()
-                return true
-            }
-            if (hypot(x - (w / 2 - 8.5f), y - 28f) < 10f) {
-                host.surface.queueEvent { host.scene.toggleCockpit() }
-                return true
-            }
-            if (hypot(x - (w / 2 + 8.5f), y - 28f) < 10f) {
-                host.surface.queueEvent { host.scene.cycleWeather() }
-                return true
-            }
             val role = when {
-                hypot(x - 24, y - h + 23) < 19 -> 1
-                abs(x - w + 47) < 10 && y > h - 46 -> 2
-                abs(x - w + 19) < 14 &&
+                hypot(x - 24, y - h + 23) < 21 -> 1
+                x > 22f && x < 66f && y > 4f && y < 20f -> 2
+                abs(x - w + 19) < 15 &&
                     (abs(y - (h - 36)) < 12 || abs(y - (h - 16.5f)) < 12) -> 3
                 else -> null
             }
@@ -712,7 +607,7 @@ class Hud(val host: Main) : View(host) {
                     dy = if (up) 0f else ((py - h + 23) / 11).coerceIn(-1f, 1f)
                 }
                 2 -> {
-                    val power = ((h - 13 - py) / 26).toDouble().coerceIn(0.0, 1.0)
+                    val power = ((18.8f - py) / 14.5f).toDouble().coerceIn(0.0, 1.0)
                     host.surface.queueEvent { host.scene.flight.power = power }
                 }
                 3 -> lift = if (up) 0 else if (py < h - 26.25f) 1 else -1

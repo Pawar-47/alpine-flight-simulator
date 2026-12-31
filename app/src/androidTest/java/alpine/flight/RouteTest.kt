@@ -92,7 +92,7 @@ class RouteTest {
             val (w, h) = size()
             shot("01-cruise.png", true)
 
-            touch(w - 47, h - 35) { await { it.power > .8f } }
+            touch(51f, 6f) { await { it.power > .8f } }
             check(m.scene.info.power > .8f)
 
             touch(18f, 11f)

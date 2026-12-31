@@ -16,15 +16,15 @@ Installable debug APK: `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actio
 
 Install on a GLES 3 Android device (API 26+), landscape:
 
-- Left circular stick: bank left/right and push up/down to pitch.
-- Right vertical throttle rail: 0% at bottom, 100% at top.
-- Round `UP` / `DOWN`: hold to pitch up or down.
-- Pause card: pauses and offers `RESUME`, `RESTART`, `RESET TOUR` and `LOGBOOK`.
-- `CAM CHASE` / `CAM COCKPIT`: toggles the smooth chase camera and the cockpit view with modeled interior, dashboard, wings, nose and propeller.
-- Weather button cycles Sunrise, Clear Noon, Golden Hour, Mist and Storm with blended sun, sky, fog, clouds, water and wave lighting.
-- Speaker button toggles procedural engine/wind/stall/impact audio and persists mute.
-- Tour pill shows ring progress and time; cyan guided ring beacons mark the next checkpoint and an off-screen arrow points toward it.
-- Speed is km/h; altitude is metres above the lake.
+- Left large circular stick: bank left/right and push up/down to pitch.
+- Tap or drag vertically on the top-left speed card: throttle (top 100%, bottom 0%).
+- Bottom-right circular `UP` / `DOWN`: hold to pitch up or down.
+- Top-left pause button opens the pause panel with `CHASE`/`COCKPIT`, weather preset, `SOUND`/`MUTED`, `RESET TOUR`, `LOGBOOK`, `RESUME` and `RESTART`.
+- `LOGBOOK` opens the scrollable Flight Logbook with summary totals and clear-history confirmation.
+- Weather cycles Sunrise, Clear Noon, Golden Hour, Mist and Storm with blended sun, sky, fog, clouds, water and wave lighting.
+- Sound toggles procedural engine/wind/stall/impact audio and persists mute.
+- Scenic ring beacons mark the next checkpoint; ring progress and tour time show in the pause panel, with a completion banner and restart.
+- Gameplay HUD is limited to pause, speed, altitude, reticle, joystick and UP/DOWN; speed is km/h and altitude is metres above the lake.
 
 The aircraft includes modeled fuselage, wings, transparent canopy, cockpit interior, instrument displays, landing gear, nav/beacon/landing lights, tail and animated control surfaces and propeller. Flight uses fixed-step lift, thrust, drag, gravity, banked turns and low-speed stall recovery with water/terrain impacts and restart.
 
