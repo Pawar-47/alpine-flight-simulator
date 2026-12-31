@@ -76,10 +76,13 @@ jobs:
             adb shell wm density 320 || true
             adb shell settings put system accelerometer_rotation 0 || true
             adb shell settings put system user_rotation 1 || true
-            APK=$(find apks -name 'app-debug.apk' | head -1)
-            TESTAPK=$(find apks -name '*androidTest*.apk' | head -1)
-            echo "APK=$APK TESTAPK=$TESTAPK"
-            ls -l "$APK" "$TESTAPK" > install.txt 2>&1 || true
+            echo "PWD=$(pwd)" > install.txt
+            ls -la >> install.txt 2>&1 || true
+            find . -maxdepth 4 -name '*.apk' >> install.txt 2>&1 || true
+            APK=$(find . -maxdepth 5 -name 'app-debug.apk' | head -1)
+            TESTAPK=$(find . -maxdepth 5 -name '*androidTest*.apk' | head -1)
+            echo "APK=$APK TESTAPK=$TESTAPK" >> install.txt || true
+            ls -l "$APK" "$TESTAPK" >> install.txt 2>&1 || true
             adb install -r "$APK" >> install.txt 2>&1 || true
             adb install -r "$TESTAPK" >> install.txt 2>&1 || true
             adb shell pm list instrumentation >> install.txt 2>&1 || true
