@@ -5,7 +5,9 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /** Height field sampled identically by the renderer and the flight collision test. */
 object Valley {
@@ -66,28 +68,109 @@ object Valley {
         return (total / normal).coerceIn(0.0, 1.0)
     }
 
-    private val grid = FloatArray(size * size) { index ->
-        val i = index % size
-        val j = index / size
-        val u = i.toDouble() / size
-        val v = j.toDouble() / size
-        val x = (i - 128) * 2.0 * Math.PI / size
-        val z = j * 2.0 * Math.PI / size
-        val d = abs(sin((x - .075 * sin(5 * z) - .035 * sin(11 * z)) / 2)) * 3900
-        val ridge = 1 + .25 * sin(8 * x + 5 * z) + .17 * cos(13 * z - 4 * x) +
-            .09 * sin(29 * x + 21 * z) + .05 * cos(59 * z + 47 * x)
-        val sculpt = .82 + .36 * erosion(u, v)
-        val wx = (i - 128) * cell.toDouble()
-        val wz = (j - 128) * cell.toDouble()
-        val centerWx = (.075 * sin(5 * z) + .035 * sin(11 * z)) * (size * cell / (2.0 * Math.PI))
-        fun island(cx: Double, cz: Double, height: Double, radius: Double): Double {
-            val dx = wx - cx
-            val dz = wz - cz
-            return height * exp(-(dx * dx + dz * dz) / (2 * radius * radius))
+    private val grid = buildTerrain()
+
+    private fun buildTerrain(): FloatArray {
+        val raw = FloatArray(size * size) { index ->
+            val i = index % size
+            val j = index / size
+            val u = i.toDouble() / size
+            val v = j.toDouble() / size
+            val x = (i - 128) * 2.0 * Math.PI / size
+            val z = j * 2.0 * Math.PI / size
+            val d = abs(sin((x - .075 * sin(5 * z) - .035 * sin(11 * z)) / 2)) * 3900
+            val ridge = 1 + .25 * sin(8 * x + 5 * z) + .17 * cos(13 * z - 4 * x) +
+                .09 * sin(29 * x + 21 * z) + .05 * cos(59 * z + 47 * x)
+            val sculpt = .82 + .36 * erosion(u, v)
+            val wx = (i - 128) * cell.toDouble()
+            val wz = (j - 128) * cell.toDouble()
+            val centerWx = (.075 * sin(5 * z) + .035 * sin(11 * z)) * (size * cell / (2.0 * Math.PI))
+            fun island(cx: Double, cz: Double, height: Double, radius: Double): Double {
+                val dx = wx - cx
+                val dz = wz - cz
+                return height * exp(-(dx * dx + dz * dz) / (2 * radius * radius))
+            }
+            val islands = island(centerWx + 160.0, -1550.0, 300.0, 72.0) +
+                island(centerWx - 150.0, -3300.0, 260.0, 66.0)
+            ((d - 380) * .55 * ridge * sculpt + islands).toFloat()
         }
-        val islands = island(centerWx + 160.0, -1550.0, 300.0, 72.0) +
-            island(centerWx - 150.0, -3300.0, 260.0, 66.0)
-        ((d - 380) * .55 * ridge * sculpt + islands).toFloat()
+        return erodeTerrain(raw)
+    }
+
+    /** Thermal talus relaxation followed by steepest-descent hydraulic flow carving. */
+    private fun erodeTerrain(base: FloatArray): FloatArray {
+        val n = size
+        val total = n * n
+        var h = base.copyOf()
+        val dx = intArrayOf(1, 0, -1, 0)
+        val dz = intArrayOf(0, 1, 0, -1)
+
+        // Thermal erosion: move material down slopes steeper than the talus threshold.
+        repeat(2) {
+            val next = h.copyOf()
+            for (j in 0 until n) for (i in 0 until n) {
+                val idx = j * n + i
+                val center = h[idx]
+                if (center < 12f) continue
+                var best = -1
+                var bestDrop = 0f
+                for (k in 0 until 4) {
+                    val ii = (i + dx[k] + n) % n
+                    val jj = (j + dz[k] + n) % n
+                    val other = jj * n + ii
+                    val drop = center - h[other]
+                    if (drop > bestDrop) {
+                        bestDrop = drop
+                        best = other
+                    }
+                }
+                if (best >= 0 && bestDrop > 1.7f && h[best] > 10f) {
+                    val move = (bestDrop - 1.7f) * .10f
+                    next[idx] -= move
+                    next[best] += move
+                }
+            }
+            h = next
+        }
+
+        // Hydraulic erosion: accumulate runoff along steepest descent, then carve by discharge and slope.
+        repeat(2) {
+            val order = (0 until total).sortedByDescending { h[it] }
+            val receiver = IntArray(total) { -1 }
+            val flow = FloatArray(total) { 1f }
+            for (j in 0 until n) for (i in 0 until n) {
+                val idx = j * n + i
+                val center = h[idx]
+                if (center < 12f) continue
+                var best = -1
+                var bestDrop = 0f
+                for (k in 0 until 4) {
+                    val ii = (i + dx[k] + n) % n
+                    val jj = (j + dz[k] + n) % n
+                    val other = jj * n + ii
+                    val drop = center - h[other]
+                    if (drop > bestDrop) {
+                        bestDrop = drop
+                        best = other
+                    }
+                }
+                receiver[idx] = best
+            }
+            for (idx in order) {
+                val r = receiver[idx]
+                if (r >= 0) flow[r] += flow[idx]
+            }
+            for (idx in order) {
+                val r = receiver[idx]
+                if (r < 0 || h[idx] < 14f) continue
+                val drop = max(0f, h[idx] - h[r])
+                val carve = min(h[idx] - 12f, .0045f * sqrt(flow[idx]) * min(drop, 12f))
+                if (carve <= 0f) continue
+                h[idx] -= carve
+                if (h[r] > 12f) h[r] += carve * .25f
+            }
+        }
+        return h
     }
 
     /** Non-collision near-field relief for the camera-following visual terrain patch. */

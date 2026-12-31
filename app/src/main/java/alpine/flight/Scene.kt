@@ -131,8 +131,8 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
     private val mirror = FloatArray(16).apply { Matrix.setIdentityM(this, 0); this[5] = -1f }
     private val vpReflect = FloatArray(16)
     private val invProj = FloatArray(16)
-    private val buffers = IntArray(22)
-    private val counts = IntArray(22)
+    private val buffers = IntArray(23)
+    private val counts = IntArray(23)
     private val vao = IntArray(1)
     private val postVao = IntArray(1)
     private var trees = 0
@@ -463,6 +463,9 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
           float s=max(dot(r,sun),0.);
           c+=glowColor*(pow(s,8.)*.24+pow(s,90.)*.36+pow(s,900.)*.9+pow(s,9000.)*4.2);
           c+=lightColor*smoothstep(.99955,.99992,s)*(1.4+.9*sunPower);
+          float lowSun=1.-smoothstep(.10,.42,sun.y);
+          float azimuth=pow(max(dot(normalize(r.xz+vec2(1e-4)),normalize(sun.xz+vec2(1e-4))),0.),3.);
+          c+=glowColor*exp(-abs(r.y)*9.)*lowSun*(.07+.28*azimuth);
           c=mix(c,skyLow,(1.-smoothstep(-.06,.14,r.y))*.28);
           return c;
         }
@@ -472,25 +475,29 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
           float ds=min(dist,5800.)/float(steps);
           float mu=max(dot(r,sun),0.);
           float phase=pow(mu,8.)*.55+pow(mu,64.)*.45+.22;
+          float jitter=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453);
           for(int i=0;i<8;i++){
             if(i>=steps || T<.025)break;
-            float t=(float(i)+.5)*ds;
+            float t=(float(i)+.25+.5*jitter)*ds;
             vec3 p=eye+r*t;
             float h=exp(-abs(p.y-75.)*.011);
+            float valley=exp(-max(p.y,0.)/95.);
             float layer=smoothstep(560.,860.,p.y)*(1.-smoothstep(1000.,1550.,p.y));
             vec3 wind=vec3(clock*.011,0.,clock*.004);
             float n=noise(p*vec3(.0021,.0068,.0021)+wind);
             float cloud=0.;
-            if(layer>.01 && n>cloudThreshold-.07){
+            if(layer>.01 && n>cloudThreshold-.08){
+              float corridor=smoothstep(.32,.68,noise(p*vec3(.0013,.0021,.0013)+vec3(13.1,0.,clock*.006)));
               float n2=noise(p*.012+wind*2.2);
-              float shape=n*.74+n2*.26;
-              cloud=layer*smoothstep(cloudThreshold-.04,cloudThreshold+.19,shape);
+              float shape=n*.72+n2*.28;
+              cloud=layer*corridor*smoothstep(cloudThreshold-.05,cloudThreshold+.2,shape);
               cloud*=smoothstep(18.,110.,t);
             }
             float mist=smoothstep(.38,.8,n);
-            float density=(.000075+h*(.00016+.0008*mist)+cloud*.0062)*fogDensity;
+            float density=(.000075+h*(.00016+.0008*mist)+valley*(.00014+.00038*mist)+cloud*.0066)*fogDensity;
             float a=1.-exp(-density*ds);
-            float shade=.3+.7*clamp(n*.55+cloud*.45,0.,1.);
+            float sunN=noise((p+sun*120.)*.0032+wind*.7);
+            float shade=clamp(.20+.44*clamp(n*.6+sunN*.4,0.,1.)+.34*smoothstep(.34,.76,sunN),0.,1.);
             float shaft=1.;
             if(detail>.55){
               vec4 lp=lightVP*vec4(p,1.);
@@ -524,6 +531,8 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
           float snowMask=smoothstep(640.,850.,p.y+dx.r*190.-(1.-n.y)*480.);
           vec3 snow=mix(vec3(.66,.77,.90),vec3(.95,.98,1.),df.b);
           c=mix(c,snow,snowMask);
+          float frost=smoothstep(520.,760.,p.y+dx.r*140.-(1.-n.y)*260.)*.25*smoothstep(.35,.8,n.y);
+          c=mix(c,vec3(.52,.58,.64),frost*(1.-snowMask));
           float rough=mix(.84,.58,snowMask);
           rough=mix(rough,.76,shore*.4);
           rough=mix(rough,.88,(1.-grassMask)*(1.-snowMask)*.35);
@@ -560,7 +569,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
           if(usePlanar<-.5)n=-n;
           if(usePlanar<-.5 && kind!=6 && world.y<0.)discard;
           vec3 c=color;float alpha=1.;
-          if(kind==1||kind==2||kind==3||kind==4||kind==13||kind==18)alpha=.25;
+          if(kind==1||kind==2||kind==3||kind==4||kind==13||kind==18||kind==22)alpha=.25;
           if(kind==6){ c=sky(r);dist=5800.; }
           else if(kind==7){pixel=vec4(1.,.96,.92,color.r*(1.-abs(2.*color.g-1.)));return;}
           else if(kind==9){
@@ -581,11 +590,17 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
             vec3 wn=normalize(vec3(
               (w1-.5)*.10*waves+(w2-.5)*.10*waves+(w3-.5)*.06*waves+sin(uv.y*.35+t)*.025*waves,1.,
               (w1-.5)*.09*waves+(w2-.5)*.11*waves+(w3-.5)*.06*waves+cos(uv.x*.42+t*.8)*.025*waves));
+            float phA=dot(uv,vec2(.075,.052))+t*1.35;
+            float phB=dot(uv,vec2(-.058,.096))-t*1.82+1.7;
+            wn=normalize(wn+vec3(
+              (cos(phA)*.075-cos(phB)*.058)*.06*waves,0.,
+              (cos(phA)*.052+cos(phB)*.096)*.06*waves));
             float gx=world.x*.0005113;
             float gz=world.z*.0005113+3.14159265;
             float d=abs(sin((gx-.075*sin(5.*gz)-.035*sin(11.*gz))*.5))*3900.;
             float shore=1.-smoothstep(380.,560.,d);
-            float shoreFoam=shore*(.45+.55*smoothstep(.42,.78,w2+sin(world.x*.23+world.z*.29+t*2.)*.2));
+            float wash=.5+.5*sin(t*2.1-d*.055);
+            float shoreFoam=shore*(.28+.34*wash+.38*smoothstep(.42,.78,w2+sin(world.x*.23+world.z*.29+t*2.)*.2));
             float caps=smoothstep(.64,.86,w2)*smoothstep(1.15,1.75,waves)*.55;
             float foam=max(shoreFoam,caps);
             float wakeStrength=(1.-smoothstep(22.,150.,max(player.y,0.)))*clamp(length(velocity.xz)/45.,0.,1.);
@@ -696,6 +711,21 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
               rough=.62;metal=.1;
               if(color.g>color.r*1.25 && color.g>.45)emissive=color*.85;
               if(color.r>color.g*1.35 && color.r>.55 && color.b<.35)emissive=color*.7;
+            }else if(kind==22){
+              metal=.88;
+              float wear=texture(paintMap,local.xz*.70+vec2(local.y*.25,.17)).g;
+              float grime=texture(paintMap,local.xz*.32+vec2(.11)).b;
+              float micro=texture(detailMap,local.xz*.45+local.y*.13).b;
+              if(color.r>color.b){
+                float heat=smoothstep(-2.9,-2.1,local.z);
+                c=mix(color*(.62+micro*.22),color+vec3(.16,.065,.018),heat*.78);
+                c*=vec3(1.,1.-.12*heat,1.-.24*heat);
+                rough=clamp(.34+heat*.22+wear*.20+grime*.10,.22,.82);
+                c=mix(c,c*.72,smoothstep(.55,.9,grime)*.35);
+              }else{
+                c=color*(.72+.28*micro+.24*wear);
+                rough=clamp(.24+wear*.16+grime*.12,.14,.52);
+              }
             }else{
               rough=.24;metal=.12;
               if(color.b>color.r*1.06 && color.r>.42){metal=.78;rough=.27;}
@@ -835,8 +865,10 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
           c+=texture(tex,uv+vec2(-.5,.5)*texel).rgb;
           c+=texture(tex,uv+vec2(.5,.5)*texel).rgb;
           c*=.25;
-          float l=max(c.r,max(c.g,c.b));
-          pixel=vec4(c*smoothstep(.68,.96,l),1.);
+          float l=dot(c,vec3(.2126,.7152,.0722));
+          float bright=smoothstep(.58,.92,l);
+          vec3 hot=max(c-.78,vec3(0.))*1.8;
+          pixel=vec4(c*bright+hot,1.);
         }
         """)
         blurProgram = buildPost(postVS, """#version 300 es
@@ -922,8 +954,8 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
             vec2 dv=(uv-.5)*vec2(1.6,1.);
             float periphery=smoothstep(.08,.62,length(dv));
             vec2 radial=normalize(dv+vec2(1e-5))*periphery;
-            vec2 dir=normalize(radial*1.3+flowDir*.7+vec2(1e-5));
-            float stepSize=speedBlur*(.0045+.011*(.18+.82*periphery));
+            vec2 dir=normalize(radial*1.15+flowDir*.85+vec2(1e-5));
+            float stepSize=speedBlur*(.005+.012*(.18+.82*periphery));
             vec3 env=vec3(0.);
             float wsum=0.;
             for(int i=-4;i<=4;i++){
@@ -1122,6 +1154,11 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         box(0f, -.14f, 0f, .032f, .17f, .032f, 0x202832)
         box(0f, 0f, 0f, .21f, .034f, .034f, 0x252e3a)
         box(0f, .02f, 0f, .055f, .04f, .05f, 0x3b4654); upload(18)
+
+        // Engine intake lip and heat-stained exhaust stubs use their own worn-metal material.
+        shell(0f, -.04f, -3.36f, .37f, .37f, .075f, 0x5b6b7a)
+        shell(-.42f, -.31f, -2.52f, .055f, .055f, .38f, 0x6b4b3d)
+        shell(.42f, -.31f, -2.52f, .055f, .055f, .38f, 0x6b4b3d); upload(22)
 
         // Navigation, beacon and landing lights.
         shell(-5.87f, -.06f, -.47f, .045f, .045f, .045f, 0xff3b3b)
@@ -1748,6 +1785,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         glDepthMask(true); glDisable(GL_BLEND)
 
         plane.copyInto(model); draw(1)
+        plane.copyInto(model); draw(22)
         plane.copyInto(model); draw(13)
         plane.copyInto(model)
         Matrix.translateM(model, 0, 0f, .64f, -1.02f)
@@ -1802,8 +1840,8 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
             glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, bloomTexA[0]); glUniform1i(compBloom, 5)
             glUniform2f(compTexel, 1f / sceneW, 1f / sceneH)
             glUniform1f(compSpeed, speedBlur)
-            var flowX = (sin(f.heading - yaw) * 2.2).toFloat()
-            var flowY = (f.bank * .35).toFloat()
+            var flowX = (sin(f.heading - yaw) * 2.2 + sin(f.bank) * .25).toFloat()
+            var flowY = (sin(f.path - tilt) * 1.8 - f.bank * .22).toFloat()
             val flowLen = sqrt(flowX * flowX + flowY * flowY)
             if (flowLen > 1f) {
                 flowX /= flowLen
