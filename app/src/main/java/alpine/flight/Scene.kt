@@ -996,6 +996,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         """)
         sAttach(GL_FRAGMENT_SHADER, """#version 300 es
         precision highp float;
+        precision highp int;
         in vec3 vcol;
         in vec3 vroot;
         uniform highp sampler2D leafMap;
