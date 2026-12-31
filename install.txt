@@ -1,0 +1,29 @@
+PWD=/home/runner/work/alpine-flight-simulator/alpine-flight-simulator
+total 96
+drwxr-xr-x 9 runner runner 4096 Dec 31 14:15 .
+drwxr-xr-x 3 runner runner 4096 Dec 31 14:14 ..
+drwxr-xr-x 3 runner runner 4096 Dec 31 14:14 .agents
+drwxr-xr-x 2 runner runner 4096 Dec 31 14:14 .freemilk
+drwxr-xr-x 7 runner runner 4096 Dec 31 14:14 .git
+drwxr-xr-x 3 runner runner 4096 Dec 31 14:14 .github
+-rw-r--r-- 1 runner runner   57 Dec 31 14:14 .gitignore
+-rw-r--r-- 1 runner runner 4320 Dec 31 14:14 AGENTS.md
+-rw-r--r-- 1 runner runner 9864 Dec 31 14:14 AUDIT.md
+-rw-r--r-- 1 runner runner 7044 Dec 31 14:14 README.md
+drwxr-xr-x 2 runner runner 4096 Dec 31 14:14 apks
+drwxr-xr-x 3 runner runner 4096 Dec 31 14:14 app
+drwxr-xr-x 3 runner runner 4096 Dec 31 14:14 gradle
+-rw-r--r-- 1 runner runner   51 Dec 31 14:14 gradle.properties
+-rw-r--r-- 1 runner runner 8678 Dec 31 14:14 gradlew
+-rw-r--r-- 1 runner runner 2788 Dec 31 14:14 gradlew.bat
+-rw-r--r-- 1 runner runner   70 Dec 31 14:15 install.txt
+-rw-r--r-- 1 runner runner  203 Dec 31 14:14 settings.gradle.kts
+./apks/app-debug.apk
+./apks/app-debug-androidTest.apk
+APK= TESTAPK=
+ls: cannot access '': No such file or directory
+ls: cannot access '': No such file or directory
+Performing Streamed Install
+adb: filename doesn't end .apk or .apex: 
+Performing Streamed Install
+adb: filename doesn't end .apk or .apex: 
