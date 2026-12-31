@@ -344,11 +344,11 @@ class Hud(val host: Main) : View(host) {
         glass(22f, 4f, 66f, 19.5f, 5.4f)
         stroke.color = 0xE8F4FAFF.toInt()
         stroke.strokeWidth = .85f
-        c.drawCircle(29.5f, 11.8f, 3.9f, stroke)
-        c.drawLine(29.5f, 11.8f, 31.9f, 9.3f, stroke)
-        text("SPEED", 49f, 9f, 2.15f, .62f)
-        text("${s.speed}", 46.5f, 15.8f, 5f)
-        text("KM/H", 59f, 15.6f, 2.25f, .78f)
+        c.drawCircle(29.4f, 11.8f, 3.65f, stroke)
+        c.drawLine(29.4f, 11.8f, 31.6f, 9.5f, stroke)
+        textAt("SPEED", 36.6f, 8.9f, 2.1f, .62f, Paint.Align.LEFT)
+        textAt("${s.speed}", 53.8f, 15.9f, 5f, 1f, Paint.Align.RIGHT)
+        textAt("KM/H", 55.2f, 15.7f, 2.2f, .78f, Paint.Align.LEFT)
         fill.color = 0x22FFFFFF
         box.set(25f, 17.45f, 63f, 18.5f); c.drawRoundRect(box, .52f, .52f, fill)
         fill.color = 0xD9E4F2FF.toInt()
@@ -357,11 +357,11 @@ class Hud(val host: Main) : View(host) {
         val al = w - 57f
         glass(al, 4f, w - 3f, 19.5f, 5.4f)
         shape.reset()
-        shape.moveTo(al + 8.2f, 15.2f); shape.lineTo(al + 12.1f, 8.5f); shape.lineTo(al + 16f, 15.2f); shape.close()
+        shape.moveTo(al + 6.6f, 15.1f); shape.lineTo(al + 10.0f, 8.8f); shape.lineTo(al + 13.4f, 15.1f); shape.close()
         c.drawPath(shape, fill)
-        text("ALTITUDE", w - 27.5f, 9f, 2.15f, .62f)
-        text("${s.alt}", w - 33f, 15.8f, 5f)
-        text("M", w - 16.5f, 15.6f, 2.55f, .78f)
+        textAt("ALTITUDE", al + 16.4f, 8.9f, 2.1f, .62f, Paint.Align.LEFT)
+        textAt("${s.alt}", w - 15.6f, 15.9f, 5f, 1f, Paint.Align.RIGHT)
+        textAt("M", w - 14.4f, 15.7f, 2.3f, .78f, Paint.Align.LEFT)
 
         // Small minimal flight reticle only.
         stroke.color = 0xD9FFFFFF.toInt()
@@ -408,12 +408,12 @@ class Hud(val host: Main) : View(host) {
             // Two vertically stacked circular UP and DOWN buttons, bottom-right.
             fun aircraftButton(bx: Float, by: Float, up: Boolean, label: String) {
                 fill.color = 0x730D1B2A
-                c.drawCircle(bx, by, 9.8f, fill)
+                c.drawCircle(bx, by, 9.4f, fill)
                 stroke.color = 0x9EE4F2FF.toInt()
                 stroke.strokeWidth = .85f
-                c.drawCircle(bx, by, 9.8f, stroke)
+                c.drawCircle(bx, by, 9.4f, stroke)
                 c.save()
-                c.translate(bx, by - 1.7f)
+                c.translate(bx, by - 1.6f)
                 if (!up) c.rotate(180f)
                 shape.reset()
                 shape.moveTo(0f, -4.4f); shape.lineTo(1.1f, -1.6f); shape.lineTo(4f, .1f)
@@ -425,10 +425,10 @@ class Hud(val host: Main) : View(host) {
                 fill.color = 0xF4FAFF
                 c.drawPath(shape, fill)
                 c.restore()
-                text(label, bx, by + 6.6f, 2.1f, .92f)
+                text(label, bx, by + 6.2f, 2.0f, .92f)
             }
-            aircraftButton(w - 19f, h - 36f, true, "UP")
-            aircraftButton(w - 19f, h - 16.5f, false, "DOWN")
+            aircraftButton(w - 19f, h - 37f, true, "UP")
+            aircraftButton(w - 19f, h - 16f, false, "DOWN")
         } else {
             c.drawColor(0x76101C2B)
             if (s.tourBanner) {
@@ -591,7 +591,7 @@ class Hud(val host: Main) : View(host) {
                 hypot(x - 24, y - h + 23) < 21 -> 1
                 x > 22f && x < 66f && y > 4f && y < 20f -> 2
                 abs(x - w + 19) < 15 &&
-                    (abs(y - (h - 36)) < 12 || abs(y - (h - 16.5f)) < 12) -> 3
+                    (abs(y - (h - 37)) < 12 || abs(y - (h - 16)) < 12) -> 3
                 else -> null
             }
             if (role != null && role !in fingers.values) fingers[e.getPointerId(index)] = role
@@ -610,7 +610,7 @@ class Hud(val host: Main) : View(host) {
                     val power = ((18.8f - py) / 14.5f).toDouble().coerceIn(0.0, 1.0)
                     host.surface.queueEvent { host.scene.flight.power = power }
                 }
-                3 -> lift = if (up) 0 else if (py < h - 26.25f) 1 else -1
+                3 -> lift = if (up) 0 else if (py < h - 26.5f) 1 else -1
                 else -> Unit
             }
             if (up) fingers.remove(id)

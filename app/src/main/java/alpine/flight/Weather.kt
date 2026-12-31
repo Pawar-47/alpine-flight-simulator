@@ -21,30 +21,35 @@ object Weather {
     val names = arrayOf("Sunrise", "Clear Noon", "Golden Hour", "Mist", "Storm")
 
     private val presets = arrayOf(
+        // Sunrise: low warm sun, pale horizon, natural blue zenith.
         floatArrayOf(
-            .329f, .143f, -.9335f, 1.18f, .84f, .58f, 1f, .52f, .18f, 1f,
-            1f, .76f, .61f, .18f, .42f, .82f, 1f, 1f, .48f, 1f,
-            .035f, .23f, .30f, .48f, .59f, .78f
+            -.32f, .17f, -.932f, 1.14f, .88f, .66f, 1f, .55f, .22f, .90f,
+            .98f, .78f, .64f, .22f, .40f, .72f, .78f, 1.15f, .46f, .88f,
+            .03f, .16f, .20f, .66f, .64f, .67f
         ),
+        // Clear Noon: bright natural daylight, deep teal water, sparse cumulus.
         floatArrayOf(
-            .25f, .93f, -.27f, 1.18f, 1.13f, 1.02f, 1f, .96f, .86f, 1.1f,
-            .68f, .82f, .96f, .10f, .36f, .80f, 1.05f, .68f, .58f, .72f,
-            .02f, .20f, .30f, .58f, .72f, .90f
+            .28f, .92f, -.27f, 1.38f, 1.30f, 1.17f, 1f, .95f, .82f, 1.32f,
+            .72f, .84f, .94f, .10f, .32f, .68f, 1.06f, .62f, .56f, .70f,
+            .015f, .13f, .20f, .60f, .72f, .84f
         ),
+        // Golden Hour: amber sun with clear blue upper sky and neutral haze.
         floatArrayOf(
-            -.78f, .10f, -.617f, 1.25f, .68f, .38f, 1f, .38f, .12f, 1.05f,
-            1f, .55f, .34f, .14f, .24f, .55f, .78f, 1.25f, .46f, .95f,
-            .03f, .16f, .22f, .58f, .46f, .50f
+            -.82f, .12f, -.56f, 1.30f, .84f, .50f, 1f, .56f, .24f, 1.05f,
+            .96f, .72f, .50f, .15f, .30f, .58f, .84f, 1.30f, .47f, .92f,
+            .025f, .12f, .16f, .62f, .58f, .56f
         ),
+        // Mist: soft overcast light, thick layered haze.
         floatArrayOf(
-            .25f, .32f, -.915f, .80f, .82f, .80f, .85f, .82f, .74f, .65f,
-            .78f, .81f, .80f, .43f, .56f, .67f, .95f, 2.8f, .34f, .40f,
-            .032f, .16f, .20f, .64f, .70f, .75f
+            .25f, .34f, -.905f, .86f, .88f, .91f, 1f, .90f, .89f, .72f,
+            .82f, .86f, .88f, .42f, .54f, .66f, .94f, 2.9f, .36f, .45f,
+            .025f, .105f, .13f, .68f, .74f, .77f
         ),
+        // Storm: dark neutral light, heavy cloud deck, steep wind waves.
         floatArrayOf(
-            .20f, .26f, -.945f, .55f, .61f, .72f, .58f, .64f, .74f, .55f,
-            .38f, .44f, .50f, .12f, .18f, .26f, .68f, 3.4f, .28f, 1.9f,
-            .018f, .085f, .115f, .33f, .40f, .48f
+            .20f, .28f, -.94f, .64f, .69f, .76f, 1f, .74f, .80f, .58f,
+            .44f, .50f, .56f, .14f, .20f, .28f, .72f, 3.4f, .30f, 1.9f,
+            .015f, .065f, .085f, .38f, .43f, .47f
         )
     )
 
