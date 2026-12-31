@@ -45,3 +45,27 @@
 | Performance | Frustum culling for terrain tiles and forest chunks; tree shadow/reflection fractions gated by quality; incremental patch rebuild across frames; quantised adaptive render scale up to native; 5-tap speed blur; 2-tap shadows; 2–6 volumetric steps; texture-based water/terrain detail. |
 
 Tests stay on the pure `Valley`/`Flight`/`Weather`/`Tour`/`FlightLog` logic; visual verification is done by the emulator instrumentation job that installs the debug APK, runs gameplay and captures real screenshots.
+
+## Second audit (installed build feedback: artificial cliffs, still sluggish)
+
+1. **Mountains looked like smooth blobs because the height field itself was built from sinusoidal lumps.**
+   - `Valley.buildTerrain` multiplied a linear valley ramp by `1 + .25 sin(...) + .17 cos(...) + ...`, i.e. regular smooth waves, and used only four domain-warp octaves of amplitude modulation. Ridges, couloirs, cliff bands and valley floors never existed in the geometry. The extra ellipsoid rock outcrops added in the previous round made this worse by looking like protrusions sitting on the slope; they were removed.
+   - The mesh was shaded with flat face normals (`cross(dFdx(world), dFdy(world))` in the fragment shader). On 48 m triangles this produced visible flat-facet, low-poly shading that read as "cartoon" regardless of textures.
+   - Rock shading reused the ground detail noise instead of a geological material and the aerial haze extinction was far too weak for high-altitude peaks, so distant mountains stayed hard and saturated.
+
+2. **Remaining lag had separate CPU/GPU causes than the first round.**
+   - Dynamic resolution changed the scene FBO dimensions whenever adaptive quality stepped, recreating RGBA8/depth/AO/bloom/reflection textures and FBOs every few seconds (periodic stutter).
+   - Full-resolution composite always ran 5-tap sharpening and 5-tap speed blur at cruise speed (the blur was active from 58 m/s, below normal cruise).
+   - The main scene shader still ran a volumetric noise ray march on terrain and sky pixels regardless of quality, and the monolithic shader's register pressure affects even simple pixels.
+   - Shadow pass redrew the full 12 km terrain tile (131k triangles) and the entire valley rock/village buffers even though its ortho box covers only ~2 km around the aircraft.
+   - Trees were capped at 40k accepted instances in dense clusters (unbounded), so alpha-tested bough overdraw remained heavy.
+   - Ground/debug geometry was fine; no missing texture assets caused a rendering failure. The perceived "not rendering properly" came from faceted normals, artificial silhouette and missing atmospheric separation rather than an API fault.
+
+### Second correction implemented
+
+- New alpine height model: six-octave weight-feedback ridged multifractal with periodic domain folding, sharper crests, low valley floor, steep valley walls from ~750–2050 m laterally, mountain mass and rib detail, plus stronger hydraulic gully carving and thermal talus. Islands and collision routes preserved.
+- Smooth per-vertex terrain normals stored in a dedicated VBO (buffer 27) and updated patch normal VBO; terrain/patch shaded with interpolated normals; non-terrain meshes keep face normals.
+- Dedicated 512² generated rock texture (strata, fracture network, mottling) sampled triplanar in terrain cliffs and rocks; snow now accumulates in high gullies and falls off steep faces; grey granite palette replaces brown blobs.
+- Stronger altitude-independent + valley-weighted analytic haze fading distant terrain into horizon colour, with direct sun scattering tint; volumetric ray march now only at quality > 0.6 and capped at 4 steps.
+- Fixed-size scene/reflection/AO/bloom textures with viewport-scaled rendering: adaptive resolution now only changes viewports, never reallocates FBOs. Reflection updates at 30 Hz with stored scale mapping.
+- Composite taps reduced (3-tap speed blur starting at 70 m/s, sharpen disabled below quality 0.55, SSAO skipped below 0.4); shadow map uses near-field patch + nearby trees + aircraft instead of whole tiles; tree instances capped at 18,000 with zone frustum culling.

@@ -44,28 +44,36 @@ object Valley {
         return top + (bottom - top) * sy
     }
 
-    /** Periodic domain-warped ridged multifractal used to carve mountain ridges and gullies. */
-    private fun erosion(u: Double, v: Double): Double {
+    /** Periodic domain-warped ridged multifractal with weight feedback, giving sharp crests and eroded basins. */
+    private fun erosion(u: Double, v: Double, octaves: Int = 6): Double {
+        val t = 2.0 * Math.PI
+        val warpU = periodicNoise(u, v, 3, 101) - .5
+        val warpV = periodicNoise(u + .31, v + .57, 3, 137) - .5
         var total = 0.0
         var normal = 0.0
-        var amplitude = 0.55
-        var cells = 4
+        var amplitude = 1.0
+        var cells = 3
         var weight = 1.0
-        for (octave in 0 until 4) {
-            val wu = u + .018 * sin(2.0 * Math.PI * (v * 2.0 + octave * .27)) +
-                .009 * sin(2.0 * Math.PI * (v * 5.0 - u))
-            val wv = v + .016 * sin(2.0 * Math.PI * (u * 2.0 + octave * .31)) +
-                .007 * sin(2.0 * Math.PI * (u * 5.0 + v))
+        for (octave in 0 until octaves) {
+            val fold = .11 / (1.0 + octave * .7)
+            val wu = u + warpU * fold * (1.0 + .25 * octave) + .016 * sin(t * (v * 2.0 + octave * .23))
+            val wv = v + warpV * fold * (1.0 + .25 * octave) + .014 * sin(t * (u * 2.0 + octave * .29))
             val n = periodicNoise(wu, wv, cells, 47 + octave * 31)
             val ridge = 1.0 - abs(n * 2.0 - 1.0)
-            val eroded = ridge * ridge * weight
-            weight = (.38 + .62 * eroded).coerceIn(.22, 1.0)
+            val sharp = Math.pow(ridge, 1.25 + octave * .10)
+            val eroded = sharp * weight
+            weight = (.26 + .74 * eroded).coerceIn(.12, 1.0)
             total += eroded * amplitude
             normal += amplitude
-            amplitude *= .5
+            amplitude *= .50
             cells *= 2
         }
-        return (total / normal).coerceIn(0.0, 1.0)
+        return Math.pow((total / normal).coerceIn(0.0, 1.0), 1.12).coerceIn(0.0, 1.0)
+    }
+
+    private fun smoothstep(a: Double, b: Double, x: Double): Double {
+        val t = ((x - a) / (b - a)).coerceIn(0.0, 1.0)
+        return t * t * (3.0 - 2.0 * t)
     }
 
     private val grid = buildTerrain()
@@ -79,9 +87,6 @@ object Valley {
             val x = (i - 128) * 2.0 * Math.PI / size
             val z = j * 2.0 * Math.PI / size
             val d = abs(sin((x - .075 * sin(5 * z) - .035 * sin(11 * z)) / 2)) * 3900
-            val ridge = 1 + .25 * sin(8 * x + 5 * z) + .17 * cos(13 * z - 4 * x) +
-                .09 * sin(29 * x + 21 * z) + .05 * cos(59 * z + 47 * x)
-            val sculpt = .82 + .36 * erosion(u, v)
             val wx = (i - 128) * cell.toDouble()
             val wz = (j - 128) * cell.toDouble()
             val centerWx = (.075 * sin(5 * z) + .035 * sin(11 * z)) * (size * cell / (2.0 * Math.PI))
@@ -92,7 +97,17 @@ object Valley {
             }
             val islands = island(centerWx + 160.0, -1550.0, 300.0, 72.0) +
                 island(centerWx - 150.0, -3300.0, 260.0, 66.0)
-            ((d - 380) * .55 * ridge * sculpt + islands).toFloat()
+            val basin = if (d < 380.0) (d - 380.0) * .55 else
+                55.0 * smoothstep(380.0, 980.0, d) + 45.0 * smoothstep(520.0, 1300.0, d)
+            val wall = smoothstep(760.0, 2050.0, d)
+            val mass = smoothstep(720.0, 2700.0, d) * 360.0
+            val ridge = erosion(u, v)
+            val secondary = erosion(u * 2.0 + .37, v * 2.0 + .61, 4)
+            val peaks = ridge * .78 + secondary * .22
+            val mountains = 95.0 + Math.pow(peaks, 1.08) * 1520.0
+            val ribs = (ridge - .45).coerceAtLeast(0.0) * 26.0 * smoothstep(430.0, 900.0, d)
+            val h = basin + wall * mountains + mass + ribs + islands
+            h.toFloat()
         }
         return erodeTerrain(raw)
     }
@@ -124,8 +139,8 @@ object Valley {
                         best = other
                     }
                 }
-                if (best >= 0 && bestDrop > 1.7f && h[best] > 10f) {
-                    val move = (bestDrop - 1.7f) * .10f
+                if (best >= 0 && bestDrop > 2.0f && h[best] > 10f) {
+                    val move = (bestDrop - 2.0f) * .085f
                     next[idx] -= move
                     next[best] += move
                 }
@@ -164,10 +179,10 @@ object Valley {
                 val r = receiver[idx]
                 if (r < 0 || h[idx] < 14f) continue
                 val drop = max(0f, h[idx] - h[r])
-                val carve = min(h[idx] - 12f, .0045f * sqrt(flow[idx]) * min(drop, 12f))
+                val carve = min(h[idx] - 12f, .010f * sqrt(flow[idx]) * min(drop, 14f))
                 if (carve <= 0f) continue
                 h[idx] -= carve
-                if (h[r] > 12f) h[r] += carve * .25f
+                if (h[r] > 12f) h[r] += carve * .30f
             }
         }
         return h
@@ -177,9 +192,9 @@ object Valley {
     fun fineRelief(x: Double, z: Double): Float {
         val u = x / (size * cell.toDouble())
         val v = z / (size * cell.toDouble())
-        val broad = erosion(u * 2.0, v * 2.0)
-        val fine = erosion(u * 4.0 + .137, v * 4.0 + .271)
-        return ((broad * .55 + fine * .45 - .46) * 3.2).toFloat()
+        val broad = erosion(u * 2.0, v * 2.0, 4)
+        val fine = erosion(u * 4.0 + .137, v * 4.0 + .271, 3)
+        return ((broad * .55 + fine * .45 - .45) * 3.6).toFloat()
     }
 
     fun node(i: Int, j: Int) = grid[(j and 255) * size + (i and 255)]

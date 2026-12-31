@@ -140,8 +140,8 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
     private val mirror = FloatArray(16).apply { Matrix.setIdentityM(this, 0); this[5] = -1f }
     private val vpReflect = FloatArray(16)
     private val invProj = FloatArray(16)
-    private val buffers = IntArray(27)
-    private val counts = IntArray(27)
+    private val buffers = IntArray(28)
+    private val counts = IntArray(28)
     private val vao = IntArray(1)
     private val postVao = IntArray(1)
     private val treeBuffers = intArrayOf(5, 19, 23, 24, 25)
@@ -149,6 +149,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
     private val treeZoneCounts = Array(5) { IntArray(12) }
     private val treeRootBuffers = IntArray(60)
     private var lakeMap = 0
+    private var rockMap = 0
     private val frustum = Array(6) { FloatArray(4) }
     private val shadowFrustum = Array(6) { FloatArray(4) }
     private var cullX = 0f
@@ -188,6 +189,12 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
     private var aoMap = 0
     private var aoTexel = 0
     private var aoInvProj = 0
+    private var aoScale = 0
+    private var brightScale = 0
+    private var compScale = 0
+    private var compAoOn = 0
+    private var compDetail = 0
+    private var reflUniform = 0
     private var compScene = 0
     private var compAo = 0
     private var compBloom = 0
@@ -225,6 +232,8 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
     private val paintTex = IntArray(1)
     private val leafTex = IntArray(1)
     private val lakeTex = IntArray(1)
+    private val rockTex = IntArray(1)
+    private val patchNormalBuffer = IntArray(1)
     private val reflFbo = IntArray(1)
     private val reflTex = IntArray(1)
     private val reflDepth = IntArray(1)
@@ -236,8 +245,15 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
     private val bloomTexB = IntArray(1)
     private var sceneW = 0
     private var sceneH = 0
+    private var targetW = 0
+    private var targetH = 0
     private var reflW = 0
     private var reflH = 0
+    private var reflVpW = 0
+    private var reflVpH = 0
+    private var reflScaleX = 1f
+    private var reflScaleY = 1f
+    private var reflValid = false
     private var aoW = 0
     private var aoH = 0
     private var bloomW = 0
@@ -250,6 +266,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
     private val patchStep = 20f
     private val patchData = ByteBuffer.allocateDirect(patchN * patchN * 6 * 6 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
     private val patchHeights = FloatArray((patchN + 1) * (patchN + 1))
+    private val patchNormals = ByteBuffer.allocateDirect((patchN + 1) * (patchN + 1) * 3 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
     private var patchCenterX = 1e9f
     private var patchCenterZ = 1e9f
     private var patching = false
@@ -437,9 +454,61 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         return buf
     }
 
+    private fun makeRockTexture(): ByteBuffer {
+        val n = 512
+        val buf = ByteBuffer.allocateDirect(n * n * 4)
+        fun hash(x: Int, y: Int, seed: Int): Float {
+            var h = x * 1619 + y * 31337 + seed * 6971 + 1013
+            h = (h shl 13) xor h
+            h = h * (h * h * 15731 + 789221) + 1376312589
+            return (h and 0x7fffffff).toFloat() / 2147483647f
+        }
+        fun tile(px: Float, py: Float, cells: Int, seed: Int): Float {
+            val gx = px / n * cells
+            val gy = py / n * cells
+            val x0 = floor(gx).toInt()
+            val y0 = floor(gy).toInt()
+            val fx = gx - x0
+            val fy = gy - y0
+            fun c(ix: Int, iy: Int): Float {
+                val wx = ((ix % cells) + cells) % cells
+                val wy = ((iy % cells) + cells) % cells
+                return hash(wx, wy, seed)
+            }
+            val sx = fx * fx * (3f - 2f * fx)
+            val sy = fy * fy * (3f - 2f * fy)
+            val a = c(x0, y0); val b = c(x0 + 1, y0)
+            val d = c(x0, y0 + 1); val e = c(x0 + 1, y0 + 1)
+            val top = a + (b - a) * sx
+            val bot = d + (e - d) * sx
+            return top + (bot - top) * sy
+        }
+        fun sstep(a: Float, b: Float, x: Float): Float {
+            val t = ((x - a) / (b - a)).coerceIn(0f, 1f)
+            return t * t * (3f - 2f * t)
+        }
+        for (y in 0 until n) for (x in 0 until n) {
+            val px = x.toFloat(); val py = y.toFloat()
+            val warp = tile(px, py, 4, 17)
+            val s = sin((py / n * 9f + tile(px, py, 3, 19) * 1.8f + tile(px, py, 7, 23) * .55f) * 2f * PI.toFloat())
+            val strata = (.5f + .34f * s + .16f * (warp - .5f)).coerceIn(0f, 1f)
+            val ridge1 = 1f - abs(2f * tile(px, py, 11, 53) - 1f)
+            val ridge2 = 1f - abs(2f * tile(px, py, 29, 67) - 1f)
+            val crack = max(sstep(.90f, .995f, ridge1), sstep(.94f, .995f, ridge2) * .8f)
+            val mottle = (.5f * tile(px, py, 5, 71) + .3f * tile(px, py, 17, 83) + .2f * warp).coerceIn(0f, 1f)
+            buf.put((strata * 255).toInt().toByte())
+            buf.put((crack * 255).toInt().toByte())
+            buf.put((mottle * 255).toInt().toByte())
+            buf.put(0xff.toByte())
+        }
+        buf.rewind()
+        return buf
+    }
+
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         sceneFbo[0] = 0; sceneTex[0] = 0; sceneDepth[0] = 0; sceneW = 0; sceneH = 0
-        detailTex[0] = 0; paintTex[0] = 0; leafTex[0] = 0; lakeTex[0] = 0
+        detailTex[0] = 0; paintTex[0] = 0; leafTex[0] = 0; lakeTex[0] = 0; rockTex[0] = 0
+        patchNormalBuffer[0] = 0
         reflFbo[0] = 0; reflTex[0] = 0; reflDepth[0] = 0; reflW = 0; reflH = 0; reflReady = false
         aoFbo[0] = 0; aoTex[0] = 0; bloomFboA[0] = 0; bloomTexA[0] = 0
         bloomFboB[0] = 0; bloomTexB[0] = 0; aoW = 0; aoH = 0; bloomW = 0; bloomH = 0
@@ -462,6 +531,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         layout(location=0) in vec3 pos;
         layout(location=1) in vec3 tint;
         layout(location=2) in vec4 root;
+        layout(location=3) in vec3 vnormal;
         uniform mat4 vp,model,lightVP;
         uniform int kind;
         uniform vec3 eye;
@@ -470,6 +540,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         out vec4 lightPos;
         out vec3 treePos;
         out vec3 treeRoot;
+        out vec3 vertNormal;
         void main(){
           vec3 p=pos;
           if(kind==5){
@@ -495,7 +566,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
           treePos=(kind==5)?(model*vec4(root.xyz,1.)).xyz:world;
           treeRoot=(kind==5)?root.xyz:vec3(0.);
           lightPos=lightVP*vec4(world,1.);
-          local=pos;color=tint;
+          local=pos;color=tint;vertNormal=vnormal;
           gl_Position=vp*vec4(world,1.);
           if(kind==6)gl_Position.z=gl_Position.w*.999999;
         }
@@ -507,10 +578,11 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         in vec4 lightPos;
         in vec3 treePos;
         in vec3 treeRoot;
+        in vec3 vertNormal;
         uniform vec3 eye,velocity,player;
         uniform mat4 lightVP;
         uniform float clock,detail,texel,sunPower,ambient,fogDensity,cloudThreshold,waves,pulse,usePlanar;
-        uniform vec2 resolution;
+        uniform vec2 resolution,reflScale;
         uniform int kind;
         uniform vec3 sun,lightColor,glowColor,skyLow,skyHigh,waterDeep,fogTint;
         uniform highp sampler2D shadowMap;
@@ -519,6 +591,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         uniform highp sampler2D leafMap;
         uniform highp sampler2D reflectionMap;
         uniform highp sampler2D lakeMap;
+        uniform highp sampler2D rockMap;
         uniform bool shadows;
         out vec4 pixel;
         float lakeDepthAt(vec2 p){
@@ -583,12 +656,12 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         }
         vec3 air(vec3 c,vec3 r,float dist){
           float T=1.;vec3 light=vec3(0.);
-          int steps=clamp(int(2.5+3.*detail),2,6);
+          int steps=clamp(int(2.+2.5*detail),2,4);
           float ds=min(dist,5800.)/float(steps);
           float mu=max(dot(r,sun),0.);
           float phase=pow(mu,8.)*.55+pow(mu,64.)*.45+.22;
           float jitter=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453);
-          for(int i=0;i<6;i++){
+          for(int i=0;i<4;i++){
             if(i>=steps || T<.03)break;
             float t=(float(i)+.25+.5*jitter)*ds;
             vec3 p=eye+r*t;
@@ -600,10 +673,10 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
             float mist=smoothstep(.36,.8,n);
             float density=(.000055+h*(.00015+.00055*mist)+valley*(.00018+.00042*mist)+layerMist*mist*.00020)*fogDensity;
             float a=1.-exp(-density*ds);
-            float sunN=detail>.5?noise((p+sun*120.)*.0032+wind*.7):n;
+            float sunN=detail>.75?noise((p+sun*120.)*.0032+wind*.7):n;
             float shade=clamp(.20+.44*clamp(n*.6+sunN*.4,0.,1.)+.34*smoothstep(.34,.76,sunN),0.,1.);
             float shaft=1.;
-            if(detail>.6){
+            if(detail>.8){
               vec4 lp=lightVP*vec4(p,1.);
               vec3 sc=lp.xyz/lp.w*.5+.5;
               if(sc.x>.01&&sc.x<.99&&sc.y>.01&&sc.y<.99&&sc.z<1.){
@@ -615,6 +688,14 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
           }
           return c*T+light;
         }
+        vec3 fogHaze(vec3 c,vec3 r,float dist,float hMeters){
+          float hFade=exp(-max(hMeters,0.)/150.);
+          float e=fogDensity*(.00020+.00026*hFade+.00010*exp(-max(eye.y,0.)/200.));
+          float f=clamp(1.-exp(-dist*e),0.,.95);
+          vec3 hz=mix(fogTint,skyLow,.62);
+          hz+=lightColor*pow(max(dot(r,sun),0.),6.)*.16*ambient;
+          return mix(c,hz,f);
+        }
         vec4 terrain(vec3 p,vec3 n,vec3 baked){
           float ao=clamp(baked.r,0.,1.);
           float cavity=clamp(baked.g*2.-1.,-1.,1.);
@@ -624,39 +705,43 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
           float flatness=smoothstep(.42,.78,n.y);
           vec3 an=abs(n);
           vec2 tuv=an.y>.5?p.xz:(an.x>an.z?p.zy:p.xy);
-          vec3 cliffA=texture(detailMap,tuv*.021).rgb;
-          vec3 cliffB=texture(detailMap,tuv*.093+vec2(.17,.31)).rgb;
+          vec3 rkA=texture(rockMap,tuv*.018).rgb;
+          vec3 rkB=texture(rockMap,tuv*.067+vec2(.23,.41)).rgb;
           float cliff=1.-flatness;
           float grain=dx.g*.55+df.g*.30+df.b*.15;
-          float up=n.y+grain*.16+cliffA.g*cliff*.18;
-          float strata=sin(p.y*.16+cliffA.r*6.5+dx.b*2.2+macro*3.);
-          vec3 rockCol=mix(vec3(.16,.145,.13),vec3(.45,.40,.34),cliffA.r*.55+dx.r*.45);
-          rockCol*=.62+.26*(strata*.5+.5)+.30*cliffB.b+.20*cavity;
-          rockCol=mix(rockCol,vec3(.28,.22,.17),smoothstep(.55,.85,cliffB.r)*.35);
-          rockCol*=1.-smoothstep(.62,.88,cliffB.g)*cliff*.35;
-          vec3 grass=mix(vec3(.035,.095,.028),vec3(.21,.29,.085),dx.r*.5+df.r*.5)*(.78+.28*macro);
+          float up=n.y+grain*.16+rkA.b*cliff*.16;
+          float stratum=.5+.5*sin(p.y*.095+rkA.r*7.4+macro*2.6+rkB.b*3.0);
+          vec3 rockCol=mix(vec3(.17,.18,.195),vec3(.53,.53,.515),clamp(rkA.b*.55+rkB.b*.45,0.,1.));
+          rockCol=mix(rockCol,vec3(.44,.365,.285),smoothstep(.58,.86,rkB.r)*.30);
+          rockCol*=.64+.34*clamp(stratum+rkA.r*.15,0.,1.);
+          rockCol*=1.-max(rkA.g,rkB.g*.8)*.62;
+          rockCol=mix(rockCol,vec3(.34,.37,.34),smoothstep(.62,.9,dx.b)*.18+macro*.10);
+          rockCol*=mix(.82,1.10,cavity*.7+.5);
+          vec3 grass=mix(vec3(.03,.085,.026),vec3(.20,.275,.08),dx.r*.5+df.r*.5)*(.74+.32*macro);
           grass*=mix(.72,1.05,smoothstep(.15,.65,up));
-          float grassMask=smoothstep(.60,.88,up)*(1.-smoothstep(320.,640.,p.y+dx.r*140.))*flatness;
-          grassMask*=clamp(.35+macro*.9,0.,1.);
-          float screeBand=smoothstep(.44,.64,up)*(1.-smoothstep(.72,.9,up));
-          float screeMask=screeBand*(1.-grassMask)*(1.-smoothstep(600.,820.,p.y+df.r*90.));
-          vec3 scree=mix(vec3(.23,.215,.19),vec3(.40,.37,.32),cliffB.r)*(.76+.28*dx.r);
+          float grassMask=smoothstep(.58,.86,up)*(1.-smoothstep(330.,650.,p.y+dx.r*150.))*flatness;
+          grassMask*=clamp(.30+macro*.95,0.,1.);
+          float screeBand=smoothstep(.42,.62,up)*(1.-smoothstep(.70,.88,up));
+          float screeMask=screeBand*(1.-grassMask)*(1.-smoothstep(620.,840.,p.y+df.r*90.));
+          vec3 scree=mix(vec3(.22,.215,.20),vec3(.41,.39,.35),rkB.b)*(.78+.28*dx.r);
           vec3 c=mix(rockCol,scree,screeMask);
           c=mix(c,grass,grassMask);
           float shore=1.-smoothstep(1.2,12.,p.y);
-          c=mix(c,vec3(.30,.26,.20)*(.65+.6*df.r),shore*.85);
-          float snowLine=700.+macro*180.-(1.-n.y)*620.;
-          float snowMask=smoothstep(snowLine-100.,snowLine+100.,p.y+cliffA.r*150.);
-          snowMask*=smoothstep(.25,.75,n.y+cavity*.25);
-          vec3 snow=mix(vec3(.62,.72,.84),vec3(.95,.97,1.),df.b*.7+cliffB.b*.3);
+          c=mix(c,vec3(.31,.27,.20)*(.62+.62*df.r),shore*.86);
+          float gully=clamp(.5-baked.g,0.,.5)*2.;
+          float snowLine=630.+macro*190.-(1.-n.y)*600.-gully*130.;
+          float snowMask=smoothstep(snowLine-90.,snowLine+90.,p.y+rkA.b*170.+rkB.r*55.);
+          snowMask*=smoothstep(.20,.72,n.y+(rkB.r-.5)*.22);
+          snowMask*=smoothstep(.08,.42,flatness+gully*.35);
+          vec3 snow=mix(vec3(.55,.66,.80),vec3(.95,.97,1.),clamp(df.b*.55+rkB.b*.45,0.,1.));
           c=mix(c,snow,snowMask);
-          float frost=smoothstep(560.,760.,p.y+macro*120.-(1.-n.y)*300.)*.22*smoothstep(.3,.8,n.y);
+          float frost=smoothstep(520.,760.,p.y+macro*120.-(1.-n.y)*300.)*.20*smoothstep(.3,.8,n.y);
           c=mix(c,vec3(.50,.56,.62),frost*(1.-snowMask));
-          c*=mix(.82,1.06,macro);
-          c*=mix(.78,1.,clamp(cavity*.5+.72,0.,1.));
-          float rough=mix(.86,.52,snowMask);
+          c*=mix(.86,1.07,macro);
+          c*=mix(.80,1.,clamp(cavity*.5+.72,0.,1.));
+          float rough=mix(.86,.48,snowMask);
           rough=mix(rough,.74,shore*.4);
-          rough=mix(rough,.9,cliff*.5);
+          rough=mix(rough,.92,cliff*.5);
           rough=mix(rough,.88,(1.-grassMask)*(1.-snowMask)*.28);
           return vec4(c,rough);
         }
@@ -687,7 +772,9 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         }
         void main(){
           vec3 r=normalize(world-eye);float dist=length(world-eye);
-          vec3 n=normalize(cross(dFdx(world),dFdy(world)));
+          vec3 n;
+          if(kind==0)n=normalize(vertNormal);
+          else n=normalize(cross(dFdx(world),dFdy(world)));
           if(usePlanar<-.5)n=-n;
           if(usePlanar<-.5 && kind!=6 && world.y<0.)discard;
           vec3 c=color;float alpha=1.;
@@ -768,7 +855,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
             if(usePlanar>.5){
               vec2 suv=gl_FragCoord.xy/max(resolution,vec2(1.));
               vec2 ruv2=clamp(suv+n.xz*(.42*(.35+.65*distFade)),vec2(.004),vec2(.996));
-              rc=pow(texture(reflectionMap,ruv2).rgb,vec3(1.22));
+              rc=pow(texture(reflectionMap,ruv2*reflScale).rgb,vec3(1.22));
             }else{
               rc=sky(refl);
               float ridge=1.-smoothstep(.02,.2,refl.y);
@@ -857,10 +944,13 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
                 rough=.84;
               }
             }else if(kind==16){
-              vec3 cr=texture(detailMap,world.xz*.16).rgb;
+              vec3 an=abs(n);
+              vec2 tuv=an.y>.5?world.xz:(an.x>an.z?world.zy:world.xy);
+              vec3 rk=texture(rockMap,tuv*.13).rgb;
+              vec3 rk2=texture(rockMap,tuv*.41+vec2(.2,.7)).rgb;
               float rg=texture(paintMap,world.xy*.19).r;
-              c*=.62+.40*cr.r+.30*cr.b+.14*texture(detailMap,world.xz*.43+world.y*.12).g+.10*(rg-.5);
-              rough=.88;
+              c*=.55+.42*rk.b+.28*rk2.b+.25*(1.-max(rk.g,rk2.g))+.10*(rg-.5);
+              rough=.9;
             }else if(kind==15){
               vec3 tex=texture(detailMap,world.xy*.12).rgb;
               vec3 pt=texture(paintMap,vec2(world.x+world.z,world.y)*.23).rgb;
@@ -931,11 +1021,12 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
             c=direct+ambDiff+ambSpec+emissive;
           }
           if(kind==5||kind==10){
-            float hf=exp(-abs(world.y-75.)*.011);
-            float valley=exp(-max(world.y,0.)/95.);
-            float f=1.-exp(-dist*(.000075+hf*.00024+valley*.00026)*fogDensity);
-            c=mix(c,mix(fogTint,skyLow,.5)+lightColor*.08,f*.72);
-          }else if(kind==0||kind==6||kind==11)c=air(c,r,dist);
+            c=fogHaze(c,r,dist,world.y);
+          }else if(kind==0){
+            if(detail>.6)c=air(c,r,dist);else c=fogHaze(c,r,dist,world.y);
+          }else if(kind==6||kind==11){
+            if(detail>.6)c=air(c,r,dist);
+          }
           pixel=vec4(grade(c),alpha);
         }
         """)
@@ -953,7 +1044,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         uWaves = uniform("waves"); uWater = uniform("waterDeep"); uFogTint = uniform("fogTint")
         paintMap = uniform("paintMap"); reflectionMap = uniform("reflectionMap")
         leafMap = uniform("leafMap"); uPlanar = uniform("usePlanar"); uPlayer = uniform("player")
-        lakeMap = uniform("lakeMap")
+        lakeMap = uniform("lakeMap"); rockMap = uniform("rockMap"); reflUniform = uniform("reflScale")
 
         val shadow = glCreateProgram()
         fun sAttach(type: Int, source: String) {
@@ -1055,12 +1146,14 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         in vec2 uv;
         uniform highp sampler2D tex;
         uniform vec2 texel;
+        uniform vec2 sceneScale;
         out vec4 pixel;
         void main(){
-          vec3 c=texture(tex,uv+vec2(-.5,-.5)*texel).rgb;
-          c+=texture(tex,uv+vec2(.5,-.5)*texel).rgb;
-          c+=texture(tex,uv+vec2(-.5,.5)*texel).rgb;
-          c+=texture(tex,uv+vec2(.5,.5)*texel).rgb;
+          vec2 t=uv*sceneScale;
+          vec3 c=texture(tex,t+vec2(-.5,-.5)*texel).rgb;
+          c+=texture(tex,t+vec2(.5,-.5)*texel).rgb;
+          c+=texture(tex,t+vec2(-.5,.5)*texel).rgb;
+          c+=texture(tex,t+vec2(.5,.5)*texel).rgb;
           c*=.25;
           float l=dot(c,vec3(.2126,.7152,.0722));
           float bright=smoothstep(.58,.92,l);
@@ -1086,10 +1179,11 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         in vec2 uv;
         uniform highp sampler2D depthMap;
         uniform vec2 texel;
+        uniform vec2 sceneScale;
         uniform mat4 invProj;
         out vec4 pixel;
         vec3 viewPos(vec2 t){
-          float d=texture(depthMap,t).r;
+          float d=texture(depthMap,t*sceneScale).r;
           vec4 p=invProj*vec4(t*2.-1.,d*2.-1.,1.);
           return p.xyz/p.w;
         }
@@ -1127,11 +1221,16 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         uniform highp sampler2D aoTex;
         uniform highp sampler2D bloomTex;
         uniform vec2 texel;
+        uniform vec2 sceneScale;
         uniform vec2 flowDir;
         uniform float speedBlur;
+        uniform float aoOn;
+        uniform float postDetail;
         out vec4 pixel;
-        vec3 sharpen(vec2 t){
+        vec3 sharpen(vec2 uv){
+          vec2 t=uv*sceneScale;
           vec3 c=texture(sceneTex,t).rgb;
+          if(postDetail<.55)return c;
           vec3 n=texture(sceneTex,t+vec2(0.,texel.y)).rgb;
           vec3 s=texture(sceneTex,t-vec2(0.,texel.y)).rgb;
           vec3 e=texture(sceneTex,t+vec2(texel.x,0.)).rgb;
@@ -1144,7 +1243,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
           return clamp((y*(2.51*y+.03))/(y*(2.43*y+.59)+.14),0.,1.);
         }
         void main(){
-          vec4 centerTex=texture(sceneTex,uv);
+          vec4 centerTex=texture(sceneTex,uv*sceneScale);
           vec3 c=sharpen(uv);
           float planeMask=1.-smoothstep(.55,.92,centerTex.a);
           if(speedBlur>.01){
@@ -1152,18 +1251,18 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
             float periphery=smoothstep(.08,.62,length(dv));
             vec2 radial=normalize(dv+vec2(1e-5))*periphery;
             vec2 dir=normalize(radial*1.15+flowDir*.85+vec2(1e-5));
-            float stepSize=speedBlur*(.008+.019*(.18+.82*periphery));
+            float stepSize=speedBlur*(.010+.024*(.18+.82*periphery));
             vec3 env=vec3(0.);
             float wsum=0.;
-            for(int i=-2;i<=2;i++){
-              vec4 sm=texture(sceneTex,clamp(uv+dir*float(i)*stepSize,vec2(.001),vec2(.999)));
+            for(int i=-1;i<=1;i++){
+              vec4 sm=texture(sceneTex,clamp(uv+dir*float(i)*stepSize,vec2(.001),vec2(.999))*sceneScale);
               float w=smoothstep(.55,.92,sm.a);
               env+=sm.rgb*w; wsum+=w;
             }
             env/=max(wsum,.001);
             c=mix(c,env,(1.-planeMask)*clamp(speedBlur*1.15,0.,.88));
           }
-          float ao=texture(aoTex,uv).r;
+          float ao=aoOn>.5?texture(aoTex,uv).r:1.;
           vec3 bloom=texture(bloomTex,uv).rgb;
           c*=mix(.64,1.,ao);
           c+=bloom*.85;
@@ -1181,10 +1280,12 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         """)
         brightMap = glGetUniformLocation(brightProgram, "tex")
         brightTexel = glGetUniformLocation(brightProgram, "texel")
+        brightScale = glGetUniformLocation(brightProgram, "sceneScale")
         blurMap = glGetUniformLocation(blurProgram, "tex")
         blurDir = glGetUniformLocation(blurProgram, "dir")
         aoMap = glGetUniformLocation(aoProgram, "depthMap")
         aoTexel = glGetUniformLocation(aoProgram, "texel")
+        aoScale = glGetUniformLocation(aoProgram, "sceneScale")
         aoInvProj = glGetUniformLocation(aoProgram, "invProj")
         compScene = glGetUniformLocation(compositeProgram, "sceneTex")
         compAo = glGetUniformLocation(compositeProgram, "aoTex")
@@ -1192,6 +1293,9 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         compTexel = glGetUniformLocation(compositeProgram, "texel")
         compSpeed = glGetUniformLocation(compositeProgram, "speedBlur")
         compFlow = glGetUniformLocation(compositeProgram, "flowDir")
+        compScale = glGetUniformLocation(compositeProgram, "sceneScale")
+        compAoOn = glGetUniformLocation(compositeProgram, "aoOn")
+        compDetail = glGetUniformLocation(compositeProgram, "postDetail")
 
         glGenFramebuffers(1, shadowFbo, 0); glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo[0])
         glGenTextures(1, shadowTex, 0); glBindTexture(GL_TEXTURE_2D, shadowTex[0])
@@ -1244,10 +1348,20 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT)
+        glGenTextures(1, rockTex, 0)
+        val rockPixels = makeRockTexture()
+        glBindTexture(GL_TEXTURE_2D, rockTex[0])
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 512, 512, 0, GL_RGBA, GL_UNSIGNED_BYTE, rockPixels)
+        glGenerateMipmap(GL_TEXTURE_2D)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT)
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, detailTex[0])
         glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, paintTex[0])
         glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, leafTex[0])
         glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, lakeTex[0])
+        glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, rockTex[0])
         glActiveTexture(GL_TEXTURE0)
 
         glClearColor(0f, 0f, 0f, 1f)
@@ -1280,6 +1394,19 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
             land(i, j); land(i, j + 1); land(i + 1, j); land(i + 1, j); land(i, j + 1); land(i + 1, j + 1)
         }
         upload(0)
+        // Smooth per-vertex terrain normals (buffer 27) for continuous mountain lighting.
+        val nbuf = ByteBuffer.allocateDirect(Valley.size * Valley.size * 3 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        val inv2c = 1f / (2f * Valley.cell)
+        for (j in 0 until Valley.size) for (i in 0 until Valley.size) {
+            val hl = Valley.node(i - 1, j); val hr = Valley.node(i + 1, j)
+            val hd = Valley.node(i, j - 1); val hu = Valley.node(i, j + 1)
+            val dx = (hr - hl) * inv2c; val dz = (hu - hd) * inv2c
+            val il = 1f / sqrt(dx * dx + 1f + dz * dz)
+            nbuf.put(-dx * il).put(il).put(-dz * il)
+        }
+        nbuf.flip(); glBindBuffer(GL_ARRAY_BUFFER, buffers[27])
+        glBufferData(GL_ARRAY_BUFFER, nbuf.remaining() * 4, nbuf, GL_STATIC_DRAW)
+        glGenBuffers(1, patchNormalBuffer, 0)
         fun lake(i: Int, j: Int) = vertex(i * 6144f, 0f, j * 6144f, 0x26779d)
         lake(-1, -1); lake(-1, 1); lake(1, -1); lake(-1, 1); lake(1, 1); lake(1, -1); upload(10)
 
@@ -1507,7 +1634,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         // bucketed into 1 km zones for frustum culling and distance LOD.
         glGenBuffers(treeRootBuffers.size, treeRootBuffers, 0)
         val treeRnd = java.util.Random(37)
-        val accepted = FloatArray(40000 * 5)
+        val accepted = FloatArray(18000 * 5)
         var acceptedCount = 0
         fun forestCluster(x: Float, z: Float): Float {
             val a = sin((x * .0041 + sin((z * .0031).toDouble()) * 2.1).toFloat())
@@ -1516,7 +1643,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
             return (.5f + .5f * (a + b + .6f * c) / 2.6f).coerceIn(0f, 1f)
         }
         var attempts = 0
-        while (attempts < 150000 && acceptedCount < 40000) {
+        while (attempts < 150000 && acceptedCount < 18000) {
             attempts++
             val x = treeRnd.nextFloat() * 3400f - 1700f
             val z = treeRnd.nextFloat() * 12288f - 6144f
@@ -1676,6 +1803,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
                 tri(B[0], B[1], B[2], D[0], D[1], D[2], C[0], C[1], C[2], c)
             }
         }
+        // Shore boulders (angular shoreline rock).
         val rockRnd = java.util.Random(53)
         for (k in 0 until 46) {
             val z = -5200f + rockRnd.nextFloat() * 10400f
@@ -1689,42 +1817,17 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
                 rad * (.6f + rockRnd.nextFloat() * .6f), rad * (.8f + rockRnd.nextFloat() * .4f),
                 if (rockRnd.nextBoolean()) 0x65635f else 0x78746c)
         }
-        // Jagged cliff outcrop clusters on steep mountain faces.
-        val cliffRnd = java.util.Random(97)
-        var placed = 0
-        var cliffTries = 0
-        while (placed < 90 && cliffTries < 900) {
-            cliffTries++
-            val x = cliffRnd.nextFloat() * 9800f - 4900f
-            val z = cliffRnd.nextFloat() * 12288f - 6144f
-            val g = Valley.ground(x.toDouble(), z.toDouble()).toFloat()
-            if (g < 60f || g > 880f) continue
-            val gx = Valley.ground((x + 12).toDouble(), z.toDouble()).toFloat()
-            val gz = Valley.ground(x.toDouble(), (z + 12).toDouble()).toFloat()
-            val slope = sqrt((gx - g) * (gx - g) + (gz - g) * (gz - g)) / 12f
-            if (slope < .36f) continue
-            val rad = 8f + cliffRnd.nextFloat() * 22f
-            val tone = if (cliffRnd.nextBoolean()) 0x6c6862 else 0x7c766c
-            val parts = 2 + cliffRnd.nextInt(2)
-            for (part in 0 until parts) {
-                val ox = (cliffRnd.nextFloat() - .5f) * rad * .9f
-                val oz = (cliffRnd.nextFloat() - .5f) * rad * .9f
-                val r2 = rad * (.55f + cliffRnd.nextFloat() * .55f)
-                rockMesh(x + ox, g + r2 * .15f + cliffRnd.nextFloat() * r2 * .35f, z + oz,
-                    r2, r2 * (.7f + cliffRnd.nextFloat() * .8f), r2 * (.7f + cliffRnd.nextFloat() * .6f), tone)
-            }
-            placed++
-        }
         upload(16)
         last = 0L
     }
 
     private fun ensureSceneTarget(w: Int, h: Int) {
-        if (w == sceneW && h == sceneH && sceneReady) return
-        sceneW = w; sceneH = h
+        if (w == targetW && h == targetH && sceneReady) return
+        targetW = w; targetH = h
         aoW = max(1, w / 2); aoH = max(1, h / 2)
-        reflW = max(1, w / 3); reflH = max(1, h / 3)
         bloomW = max(1, w / 4); bloomH = max(1, h / 4)
+        reflW = max(1, w / 2); reflH = max(1, h / 2)
+        reflValid = false
         if (sceneFbo[0] == 0) {
             glGenFramebuffers(1, sceneFbo, 0); glGenTextures(1, sceneTex, 0); glGenTextures(1, sceneDepth, 0)
         }
@@ -1844,6 +1947,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
 
     private fun drawTreeTile(tx: Float, tz: Float, density: Float, fr: Array<FloatArray>) {
         if (density <= .002f) return
+        glDisableVertexAttribArray(3)
         val maxDist = 1250f + 1650f * quality
         for (s in 0 until 5) {
             val geom = treeBuffers[s]
@@ -1932,6 +2036,21 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
             val a = j * size + i; val b = a + 1; val c = a + size; val d = c + 1
             put(a); put(c); put(b); put(b); put(c); put(d)
         }
+        patchNormals.clear()
+        val invStep = 1f / (2f * patchStep)
+        for (j in 0..n) for (i in 0..n) {
+            val hl = patchHeights[j * size + max(0, i - 1)]
+            val hr = patchHeights[j * size + min(n, i + 1)]
+            val hd = patchHeights[max(0, j - 1) * size + i]
+            val hu = patchHeights[min(n, j + 1) * size + i]
+            val dx = (hr - hl) * invStep; val dz = (hu - hd) * invStep
+            val il = 1f / sqrt(dx * dx + 1f + dz * dz)
+            patchNormals.put(-dx * il).put(il).put(-dz * il)
+        }
+        patchNormals.flip()
+        glBindBuffer(GL_ARRAY_BUFFER, patchNormalBuffer[0])
+        glBufferData(GL_ARRAY_BUFFER, patchNormals.remaining() * 4, patchNormals, GL_DYNAMIC_DRAW)
+        patchNormals.clear()
         patchData.flip()
         glBindBuffer(GL_ARRAY_BUFFER, buffers[21])
         glBufferData(GL_ARRAY_BUFFER, patchData.remaining() * 4, patchData, GL_DYNAMIC_DRAW)
@@ -1978,6 +2097,11 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
             else -> i
         })
         for (k in 0..1) { glEnableVertexAttribArray(k); glVertexAttribPointer(k, 3, GL_FLOAT, false, 24, k * 12) }
+        if (i == 0 || i == 21) {
+            glBindBuffer(GL_ARRAY_BUFFER, if (i == 0) buffers[27] else patchNormalBuffer[0])
+            glEnableVertexAttribArray(3)
+            glVertexAttribPointer(3, 3, GL_FLOAT, false, 12, 0)
+        } else glDisableVertexAttribArray(3)
         glDrawArrays(GL_TRIANGLES, 0, counts[i])
     }
 
@@ -2099,7 +2223,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         Matrix.setLookAtM(view, 0, camEye[0], camEye[1], camEye[2], camTarget[0], camTarget[1], camTarget[2], camUp[0], camUp[1], camUp[2])
         val aspect = surfaceW.toFloat() / surfaceH.coerceAtLeast(1)
         val speedFov = ((f.speed - 55.0) / 65.0).coerceIn(0.0, 1.0).toFloat() * 7f
-        val speedBlur = ((f.speed - 58.0) / 70.0).coerceIn(0.0, 1.0).toFloat()
+        val speedBlur = ((f.speed - 70.0) / 60.0).coerceIn(0.0, 1.0).toFloat()
         val fov = 49f + bl * 12f + speedFov
         Matrix.perspectiveM(projection, 0, fov, aspect, .5f, 5900f)
         Matrix.multiplyMM(vp, 0, projection, 0, view, 0)
@@ -2109,7 +2233,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
 
         val sunX = weatherNow[Weather.SUN]; val sunY = weatherNow[Weather.SUN + 1]; val sunZ = weatherNow[Weather.SUN + 2]
         val fx = sin(yaw).toFloat(); val fz = -cos(yaw).toFloat()
-        val lx = ex + fx * 420f; val ly = max(0f, y - 60f); val lz = ez + fz * 420f
+        val lx = ex + fx * 180f; val ly = max(0f, y - 60f); val lz = ez + fz * 180f
         Matrix.setLookAtM(lightView, 0, lx + sunX * 2800f, ly + sunY * 2800f, lz + sunZ * 2800f, lx, ly, lz, 0f, 1f, 0f)
         Matrix.orthoM(lightProj, 0, -1050f, 1050f, -1050f, 1050f, 1f, 6000f)
         Matrix.multiplyMM(lightVP, 0, lightProj, 0, lightView, 0)
@@ -2117,7 +2241,10 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         extractFrustum(lightVP, shadowFrustum)
         cullX = ex; cullZ = ez
         val renderScale = ((.55f + .45f * quality) * 20f).roundToInt() / 20f
-        ensureSceneTarget((surfaceW * renderScale).toInt().coerceAtLeast(1), (surfaceH * renderScale).toInt().coerceAtLeast(1))
+        ensureSceneTarget(surfaceW, surfaceH)
+        sceneW = max(1, (targetW * renderScale).toInt()).coerceAtMost(targetW)
+        sceneH = max(1, (targetH * renderScale).toInt()).coerceAtMost(targetH)
+        reflVpW = max(1, sceneW / 3); reflVpH = max(1, sceneH / 3)
         updateTerrainPatch(camEye[0], camEye[2])
         val i0 = floor((ex - 6000) / 12288 + .5).toInt(); val i1 = floor((ex + 6000) / 12288 + .5).toInt()
         val j0 = floor((ez - 6000) / 12288 + .5).toInt(); val j1 = floor((ez + 6000) / 12288 + .5).toInt()
@@ -2132,22 +2259,19 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
             glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo[0]); glViewport(0, 0, shadowSize, shadowSize); glClear(GL_DEPTH_BUFFER_BIT)
             glUseProgram(shadowProgram); glUniformMatrix4fv(sLightVP, 1, false, lightVP, 0)
             glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, leafTex[0]); glUniform1i(sLeafMap, 4); glActiveTexture(GL_TEXTURE0)
+            glDisableVertexAttribArray(3)
             fun shadowDraw(i: Int) {
                 glBindBuffer(GL_ARRAY_BUFFER, buffers[i]); glUniformMatrix4fv(sModel, 1, false, model, 0)
-                glUniform1i(sKind, i)
+                glUniform1i(sKind, if (i == 21) 0 else i)
                 for (k in 0..1) { glEnableVertexAttribArray(k); glVertexAttribPointer(k, 3, GL_FLOAT, false, 24, k * 12) }
                 glDrawArrays(GL_TRIANGLES, 0, counts[i])
             }
+            Matrix.setIdentityM(model, 0); shadowDraw(21)
             for (i in i0..i1) for (j in j0..j1) {
-                if (abs(lx - i * 12288f) < 2400 && abs(lz - j * 12288f) < 2400) {
+                if (abs(lx - i * 12288f) < 2000 && abs(lz - j * 12288f) < 2000 &&
+                    quality > .35f && abs(ex - i * 12288f) < 4300 && abs(ez - j * 12288f) < 9000) {
                     Matrix.setIdentityM(model, 0); Matrix.translateM(model, 0, i * 12288f, 0f, j * 12288f)
-                    if (tileVisible(i * 12288f, j * 12288f, shadowFrustum)) {
-                        shadowDraw(0)
-                        shadowDraw(15); shadowDraw(16)
-                    }
-                    if (quality > .35f && abs(ex - i * 12288f) < 4300 && abs(ez - j * 12288f) < 9000) {
-                        shadowDrawTreeTile(i * 12288f, j * 12288f, quality * .22f, shadowFrustum)
-                    }
+                    shadowDrawTreeTile(i * 12288f, j * 12288f, quality * .18f, shadowFrustum)
                 }
             }
             plane.copyInto(model); shadowDraw(1)
@@ -2160,6 +2284,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
             glUniform1f(uAmbient, w[16]); glUniform1f(uFog, w[17]); glUniform1f(uCloud, w[18]); glUniform1f(uWaves, w[19])
             glUniform3f(uWater, w[20], w[21], w[22]); glUniform3f(uFogTint, w[23], w[24], w[25])
             glUniform2f(uResolution, rw.toFloat(), rh.toFloat())
+            glUniform2f(reflUniform, reflScaleX, reflScaleY)
             glUniform1f(uPlanar, planar)
             glUniformMatrix4fv(camera, 1, false, vpMat, 0); glUniform3f(eye, ex, ey, ez)
             glUniform1f(clock, time); glUniform1f(detail, quality)
@@ -2170,6 +2295,7 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
             glUseProgram(program)
             glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, leafTex[0]); glUniform1i(leafMap, 4)
             glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, lakeTex[0]); glUniform1i(lakeMap, 5)
+            glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, rockTex[0]); glUniform1i(rockMap, 6)
             glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, shadowTex[0])
             glUniform1i(shadowMap, 0); glUniform1i(detailMap, 1); glUniform1i(paintMap, 2)
             glUniform1i(shadows, if (shadowReady) 1 else 0)
@@ -2177,12 +2303,16 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         }
 
         val doRefl = reflReady && quality > .35f
-        if (doRefl) {
-            glBindFramebuffer(GL_FRAMEBUFFER, reflFbo[0]); glViewport(0, 0, reflW, reflH)
+        if (!doRefl) reflValid = false
+        val renderRefl = doRefl && (!reflValid || (frameCount and 1L) == 0L)
+        if (renderRefl) {
+            reflScaleX = reflVpW.toFloat() / reflW.coerceAtLeast(1)
+            reflScaleY = reflVpH.toFloat() / reflH.coerceAtLeast(1)
+            glBindFramebuffer(GL_FRAMEBUFFER, reflFbo[0]); glViewport(0, 0, reflVpW, reflVpH)
             glDepthMask(true); glDisable(GL_BLEND)
             glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
             prepareMainProgram()
-            bindMain(vpReflect, reflW, reflH, -1f)
+            bindMain(vpReflect, reflVpW, reflVpH, -1f)
             Matrix.setIdentityM(model, 0); Matrix.translateM(model, 0, ex, ey, ez); glDepthMask(false); draw(6); glDepthMask(true)
             for (t in 0 until visTileCount) {
                 val ti = visTileI[t] * 12288f; val tj = visTileJ[t] * 12288f
@@ -2195,13 +2325,14 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
                 draw(16); draw(15)
                 if (quality > .55f) drawTreeTile(ti, tj, quality * .24f, frustum)
             }
+            reflValid = true
         }
 
         glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo[0]); glViewport(0, 0, sceneW, sceneH)
         glDepthMask(true); glDisable(GL_BLEND)
         prepareMainProgram()
         glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, reflTex[0]); glUniform1i(reflectionMap, 3); glActiveTexture(GL_TEXTURE0)
-        bindMain(vp, sceneW, sceneH, if (doRefl) 1f else 0f)
+        bindMain(vp, sceneW, sceneH, if (doRefl && reflValid) 1f else 0f)
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
 
         Matrix.setIdentityM(model, 0); Matrix.translateM(model, 0, ex, ey, ez); glDepthMask(false); draw(6); glDepthMask(true)
@@ -2272,19 +2403,26 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
         vapor(f)
 
         if (postReady) {
+            val scaleX = sceneW.toFloat() / targetW.coerceAtLeast(1)
+            val scaleY = sceneH.toFloat() / targetH.coerceAtLeast(1)
+            val aoOn = quality > .4f
             glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDepthMask(false)
             glBindVertexArray(postVao[0])
-            glBindFramebuffer(GL_FRAMEBUFFER, aoFbo[0]); glViewport(0, 0, aoW, aoH)
-            glUseProgram(aoProgram)
-            glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, sceneDepth[0])
-            glUniform1i(aoMap, 3); glUniform2f(aoTexel, 1f / sceneW, 1f / sceneH)
-            glUniformMatrix4fv(aoInvProj, 1, false, invProj, 0)
-            glDrawArrays(GL_TRIANGLES, 0, 3)
+            if (aoOn) {
+                glBindFramebuffer(GL_FRAMEBUFFER, aoFbo[0]); glViewport(0, 0, aoW, aoH)
+                glUseProgram(aoProgram)
+                glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, sceneDepth[0])
+                glUniform1i(aoMap, 3); glUniform2f(aoTexel, 1f / sceneW, 1f / sceneH)
+                glUniform2f(aoScale, scaleX, scaleY)
+                glUniformMatrix4fv(aoInvProj, 1, false, invProj, 0)
+                glDrawArrays(GL_TRIANGLES, 0, 3)
+            }
 
             glBindFramebuffer(GL_FRAMEBUFFER, bloomFboA[0]); glViewport(0, 0, bloomW, bloomH)
             glUseProgram(brightProgram)
             glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, sceneTex[0])
-            glUniform1i(brightMap, 3); glUniform2f(brightTexel, 1f / sceneW, 1f / sceneH)
+            glUniform1i(brightMap, 3); glUniform2f(brightTexel, 1f / targetW, 1f / targetH)
+            glUniform2f(brightScale, scaleX, scaleY)
             glDrawArrays(GL_TRIANGLES, 0, 3)
 
             glBindFramebuffer(GL_FRAMEBUFFER, bloomFboB[0])
@@ -2303,7 +2441,10 @@ class Scene(private val onFlightEnded: (FlightRecord) -> Unit = {}) : GLSurfaceV
             glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, sceneTex[0]); glUniform1i(compScene, 3)
             glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, aoTex[0]); glUniform1i(compAo, 4)
             glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, bloomTexA[0]); glUniform1i(compBloom, 5)
-            glUniform2f(compTexel, 1f / sceneW, 1f / sceneH)
+            glUniform2f(compTexel, 1f / targetW, 1f / targetH)
+            glUniform2f(compScale, scaleX, scaleY)
+            glUniform1f(compAoOn, if (aoOn) 1f else 0f)
+            glUniform1f(compDetail, quality)
             glUniform1f(compSpeed, speedBlur)
             var flowX = (sin(f.heading - yaw) * 2.2 + sin(f.bank) * .25).toFloat()
             var flowY = (sin(f.path - tilt) * 1.8 - f.bank * .22).toFloat()

@@ -67,10 +67,19 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -camera-back none -camera-front none
           script: |
+            adb shell wm size 720x1600 || true
+            adb shell wm density 320 || true
             adb shell settings put system accelerometer_rotation 0 || true
             adb shell settings put system user_rotation 1 || true
-            sh gradlew connectedDebugAndroidTest
+            set +e
+            sh gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=alpine.flight.ScreenshotsTest
+            TEST1=$?
             adb pull /sdcard/Android/data/alpine.flight/files screenshots || true
+            sh gradlew connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=alpine.flight.RouteTest
+            TEST2=$?
+            adb pull /sdcard/Android/data/alpine.flight/files screenshots || true
+            find app/build/outputs/androidTest-results -name '*.xml' -exec cat {} \; 2>/dev/null | tail -200 || true
+            test $TEST1 -eq 0 -a $TEST2 -eq 0
       - name: Upload gameplay screenshots
         if: always()
         uses: actions/upload-artifact@v4
