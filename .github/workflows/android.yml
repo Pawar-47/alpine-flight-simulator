@@ -74,18 +74,24 @@ jobs:
             sh gradlew assembleDebug assembleDebugAndroidTest || true
             APK=$(find app/build/outputs/apk/debug -name '*.apk' | head -1)
             TESTAPK=$(find app/build/outputs/apk/androidTest/debug -name '*.apk' | head -1)
+            echo "APK=$APK TESTAPK=$TESTAPK"
+            ls -l "$APK" "$TESTAPK" || true
             adb install -r "$APK" || true
             adb install -r "$TESTAPK" || true
             adb logcat -c || true
+            adb shell pm list instrumentation || true
             adb shell am instrument -w -e class alpine.flight.ScreenshotsTest alpine.flight.test/androidx.test.runner.AndroidJUnitRunner > instr1.txt 2>&1 || true
             adb pull /sdcard/Android/data/alpine.flight/files screenshots || true
             timeout 480 adb shell am instrument -w -e class alpine.flight.RouteTest alpine.flight.test/androidx.test.runner.AndroidJUnitRunner > route.txt 2>&1 || true
             adb pull /sdcard/Android/data/alpine.flight/files screenshots || true
-            echo "=== SCREENSHOT TEST ==="; tail -80 instr1.txt || true
-            echo "=== ROUTE TEST ==="; tail -40 route.txt || true
             echo "=== FILES ==="; find screenshots -type f 2>/dev/null | sort || true
-            adb logcat -d -t 400 | grep -iE "alpine|AndroidRuntime|FATAL|GLES|GL_" | tail -120 || true
             exit 0
+      - name: Show emulator diagnostics
+        if: always()
+        run: |
+          echo "=== SCREENSHOT TEST ==="; tail -100 instr1.txt 2>/dev/null || true
+          echo "=== ROUTE TEST ==="; tail -60 route.txt 2>/dev/null || true
+          echo "=== FILES ==="; find screenshots -type f 2>/dev/null | sort || true
       - name: Upload gameplay screenshots
         if: always()
         uses: actions/upload-artifact@v4
